@@ -1,0 +1,186 @@
+[
+  {
+    "id": "actual-turbo",
+    "kind": "truncated ASR text, full context for human comparison only",
+    "before": "",
+    "lines": [
+      "掃除時間になりました",
+      "教室、廊下の窓を開け、",
+      "新しい空気を入れ"
+    ],
+    "after": "",
+    "ref": [
+      "该打扫卫生了。",
+      "请打开教室和走廊的窗户，",
+      "让新鲜空气进来。"
+    ]
+  },
+  {
+    "id": "actual-small",
+    "kind": "truncated ASR text, full context for human comparison only",
+    "before": "掃除時間になりました。教室、廊下の窓を開け、",
+    "lines": [
+      "新しい空気をいっ"
+    ],
+    "after": "",
+    "ref": [
+      "让新鲜空气进来……"
+    ]
+  },
+  {
+    "id": "bill",
+    "kind": "controlled context pair",
+    "before": "会計はどうする？",
+    "lines": [
+      "私が持ちます。"
+    ],
+    "after": "",
+    "ref": [
+      "我来付。"
+    ]
+  },
+  {
+    "id": "bag",
+    "kind": "controlled context pair",
+    "before": "荷物は誰が運ぶ？",
+    "lines": [
+      "私が持ちます。"
+    ],
+    "after": "",
+    "ref": [
+      "我来拿。"
+    ]
+  },
+  {
+    "id": "not-yet",
+    "kind": "controlled adjacent speakers",
+    "before": "",
+    "lines": [
+      "もう帰るの？",
+      "ううん、まだ帰らないよ。"
+    ],
+    "after": "じゃあ、もう少しここにいて。",
+    "ref": [
+      "这就要回去了吗？",
+      "不，我还不回去。"
+    ]
+  },
+  {
+    "id": "negative",
+    "kind": "controlled short replies",
+    "before": "田中さんにも言った？",
+    "lines": [
+      "まだ言ってないよ。",
+      "じゃあ、今は言わないで。"
+    ],
+    "after": "",
+    "ref": [
+      "还没告诉他。",
+      "那就先别说。"
+    ]
+  },
+  {
+    "id": "polite-refusal",
+    "kind": "controlled context pair",
+    "before": "コーヒーをもう一杯いかがですか？",
+    "lines": [
+      "もういいです。"
+    ],
+    "after": "ごちそうさまでした。",
+    "ref": [
+      "不用了，谢谢。"
+    ]
+  },
+  {
+    "id": "permission",
+    "kind": "controlled context pair",
+    "before": "もう目を開けてもいいですか？",
+    "lines": [
+      "もういいです。"
+    ],
+    "after": "はい、見てください。",
+    "ref": [
+      "现在可以睁眼了。"
+    ]
+  },
+  {
+    "id": "phone",
+    "kind": "controlled adjacent speakers",
+    "before": "",
+    "lines": [
+      "今、話せる？",
+      "うん、いいよ。",
+      "じゃ、駅に着いたら電話して。"
+    ],
+    "after": "",
+    "ref": [
+      "现在方便说话吗？",
+      "嗯，可以。",
+      "那到车站后给我打个电话吧。"
+    ]
+  },
+  {
+    "id": "rain",
+    "kind": "controlled adjacent speakers",
+    "before": "",
+    "lines": [
+      "傘、持ってる？",
+      "ううん、持ってないよ。",
+      "じゃあ、これ使って。"
+    ],
+    "after": "",
+    "ref": [
+      "带伞了吗？",
+      "没有，没带。",
+      "那你用这把吧。"
+    ]
+  },
+  {
+    "id": "requests",
+    "kind": "controlled adjacent speakers",
+    "before": "",
+    "lines": [
+      "そっちを持って。",
+      "ちょっと待って。",
+      "まだ開けないでね。"
+    ],
+    "after": "",
+    "ref": [
+      "拿一下那边。",
+      "等一下。",
+      "先别打开哦。"
+    ]
+  },
+  {
+    "id": "past",
+    "kind": "controlled adjacent speakers",
+    "before": "",
+    "lines": [
+      "昨日は間に合わなかったんです。",
+      "え、電話もしなかったの？",
+      "はい、電車の中だったので。"
+    ],
+    "after": "",
+    "ref": [
+      "昨天没赶上。",
+      "啊，连电话都没打吗？",
+      "嗯，当时我在电车里。"
+    ]
+  },
+  {
+    "id": "school",
+    "kind": "controlled adjacent speakers",
+    "before": "",
+    "lines": [
+      "掃除時間になりました",
+      "教室、廊下の窓を開け",
+      "新しい空気を入れましょう"
+    ],
+    "after": "",
+    "ref": [
+      "该打扫卫生了。",
+      "打开教室和走廊的窗户，",
+      "让新鲜空气进来吧。"
+    ]
+  }
+]

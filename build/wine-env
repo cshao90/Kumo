@@ -1,0 +1,5 @@
+export WROOT="${WROOT:?Set WROOT to a disposable Wine test environment}"
+export WINEPREFIX=$WROOT/portable WINESERVER=$WROOT/usr/lib/wine/wineserver64 WINELOADER=$WROOT/usr/lib/wine/wine64 WINEDEBUG=-all WINEDLLOVERRIDES='mscoree,mshtml='
+export WINEDLLPATH=$WROOT/usr/lib/x86_64-linux-gnu/wine
+export LD_LIBRARY_PATH=$WROOT/usr/lib/x86_64-linux-gnu
+export PATH=$WROOT/usr/lib/wine:$PATH

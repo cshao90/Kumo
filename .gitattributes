@@ -1,0 +1,10 @@
+* text=auto
+*.sh text eol=lf
+build/wine-env text eol=lf
+*.cmd text eol=crlf
+*.ico binary
+mpc-hc64.ini binary
+# Files distributed and verified byte for byte
+pkg/** -text
+updates/UpdateKey.cs text eol=lf
+Kumo-2.3.4-Tests.txt -text

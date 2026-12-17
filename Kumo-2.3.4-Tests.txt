@@ -1,0 +1,34 @@
+﻿Kumo 2.3.4　Windows x64 手动升级测试版
+
+适用于默认目录中已安装 Kumo 2.1 至 2.3.3 的电脑。先从托盘完全退出 Kumo 再运行升级包。更新内容使用 Kumo 项目签名，外层 EXE 没有 Windows Authenticode 签名。旧版升级包不能直接降级。本次没有改变在线更新源。
+升级程序 SHA-256　4f3eea047fab2da103a8d27cd3676664298bb544043d5c90d4483b6aac92534e
+
+字幕设置
+对白语言选日语或自动，目标选简体或繁体中文。字幕审校中可选“复译优先（实验）”搭配“流畅优先”。如果希望减少额外计算，选“重点审校”。保持原有偏好，不会自动切换。使用当前语音识别和翻译模型，不新增下载。
+审校更重视人称、委托方向、条件和否定。长停顿两侧分开初译，短应答后可回看此前提问。遇到没把握的复译可能保留有误的初译。两人接话只做辅助断句，无法判断人物身份或分离重叠说话。流畅优先允许先看初译，已上屏的一句不会中途替换。
+旧片的中文翻译可能重新生成。以前导出的 SRT 不会主动清除。语音识别缓存中可疑的片尾致谢、重复等片段可能重新识别。
+
+测试范围
+Linux 和 Mono 下运行程序逻辑、签名验证、六条升级路径及模拟播放检查。没有在 Windows、RTX 3070 或实际影片上验证。日语测试的范围和局限详见 QA 报告。
+
+PASS all 16 Chinese translation preferences, review modes, language restrictions, old settings preserved
+PASS all six model pairs, 90 language combinations, old settings, independent model readiness and transcript-only mode
+PASS GPU assistance preferences, translation-first installation, ASR crash fallback and all OMP profiles
+PASS GPU ASR crash identity independent of target, translator and review profile
+PASS one-time whole-file preference migration, device routing and ASR crash recovery
+PASS incomplete ASR component, shared and private GPU runtime detection
+PASS cache size, age, manual purge, SRT, model and unrelated file preservation
+PASS 282 clock, overlay and buffer checks
+...................................................................................................................................................................................................................................................................................................
+----------------------------------------------------------------------
+Ran 291 tests in 33.743s
+
+OK
+2.3.4.0 310225 5c97bd0272c0d6c2ad0f55c4f6ebf48114a69c2ce2c2f210474cfb5a7d9d3e56
+PASS verified signature, embedded payload, version 2.3.4.0 and notes
+PASS upgrade from 2.1.0.0 to 2.3.4, all 9 files, preservation, tamper, invalid destination, retry and version checks
+PASS upgrade from 2.2.13.0 to 2.3.4, all 9 files, preservation, tamper, invalid destination, retry and version checks
+PASS upgrade from 2.3.0.0 to 2.3.4, all 9 files, preservation, tamper, invalid destination, retry and version checks
+PASS upgrade from 2.3.1.0 to 2.3.4, all 9 files, preservation, tamper, invalid destination, retry and version checks
+PASS upgrade from 2.3.2.0 to 2.3.4, all 9 files, preservation, tamper, invalid destination, retry and version checks
+PASS upgrade from 2.3.3.0 to 2.3.4, all 9 files, preservation, tamper, invalid destination, retry and version checks
