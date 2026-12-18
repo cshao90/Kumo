@@ -106,15 +106,9 @@ public class Snapshot {
         }
         return end-t;
     }
-    public double Replay(double t){
-        if(rows==null||rows.Length==0)return -1;
-        double pos=-1;
-        foreach(var row in rows){
-            double start=Convert.ToDouble(row[0],CultureInfo.InvariantCulture);
-            if(start>t)break;
-            pos=start;
-        }
-        return pos;
+    public double Replay(double t,int delay=0){
+        int i=LastStarted(MediaClock.Shift(t,delay));
+        return i<0?-1:Math.Max(0,MediaClock.Shift(Start(rows[i]),-delay));
     }
     public bool Prepared(double t,int goal,double duration,bool reviewed=false){
         if(done||error)return true;
@@ -128,15 +122,38 @@ public class Snapshot {
         var row=CueAt(t);
         return row==null?"":(string)row[2];
     }
-    internal object[] CueAt(double t){
-        if(rows==null||rows.Length==0)return null;
-        int l=0,r=rows.Length;
+    static double Start(object[] row){return Convert.ToDouble(row[0],CultureInfo.InvariantCulture);}
+    static double End(object[] row){return Convert.ToDouble(row[1],CultureInfo.InvariantCulture);}
+    int LastStarted(double t){
+        int l=0,r=rows==null?0:rows.Length;
         while(l<r){
             int mid=(l+r)/2;
-            if(Convert.ToDouble(rows[mid][0],CultureInfo.InvariantCulture)<=t)l=mid+1;
+            if(Start(rows[mid])<=t)l=mid+1;
             else r=mid;
         }
-        return l>0 && t<Convert.ToDouble(rows[l-1][1],CultureInfo.InvariantCulture)?rows[l-1]:null;
+        return l-1;
+    }
+    object[][] indexedRows;
+    double[] maxEnds;
+    internal object[] CueAt(double t,double entered=Double.PositiveInfinity){
+        int i=LastStarted(t);
+        if(i<0)return null;
+        var latest=rows[i];
+        if(t<End(latest))return latest;
+        // An edited SRT may have a brief reply inside a longer line.
+        // Only scan backwards when an earlier cue can still be active.
+        if(i>0){
+            if(indexedRows!=rows){
+                maxEnds=new double[rows.Length];
+                for(int j=0;j<rows.Length;j++)maxEnds[j]=Math.Max(j==0?0:maxEnds[j-1],End(rows[j]));
+                indexedRows=rows;
+            }
+            for(int j=i-1;j>=0&&maxEnds[j]>t;j--)if(t<End(rows[j]))return rows[j];
+            if(maxEnds[i-1]>End(latest))return null;
+        }
+        // Only the overlay can bridge a short cue missed between clock ticks.
+        // Never resurrect a cue which had already ended at the last seek.
+        return entered<End(latest)&&t<Math.Round(Start(latest)+.55,3)?latest:null;
     }
 }
 
@@ -144,18 +161,23 @@ public class Snapshot {
 // don't latch an empty line while waiting for a frozen clock to get subtitles.
 public sealed class CaptionLatch {
     double start,end;
+    double entered,lastTime=Double.PositiveInfinity;
     int epoch,offset;
     string text="";
-    public void Clear(){text="";}
+    public void Clear(){text="";lastTime=Double.PositiveInfinity;}
     public string Read(Snapshot snap,MediaClock clock,int delay,bool canDisplay){
-        double t=clock.Time-delay/1000.0;
-        var row=snap.CueAt(t);
+        double t=MediaClock.Shift(clock.Time,delay);
+        if(epoch!=clock.Epoch||offset!=delay||t<lastTime){
+            entered=t;epoch=clock.Epoch;offset=delay;text="";
+        }
+        lastTime=t;
+        var row=snap.CueAt(t,entered);
         double next=row==null?-1:Convert.ToDouble(row[0],CultureInfo.InvariantCulture);
-        if(text!=""&&epoch==clock.Epoch&&offset==delay&&start<=t&&t<end&&next<=start)return text;
-        Clear();
+        double stop=row==null?-1:Convert.ToDouble(row[1],CultureInfo.InvariantCulture);
+        if(text!=""&&start<=t&&((t<end&&next<=start)||(next==start&&stop==end)))return text;
+        text="";
         if(!canDisplay||row==null)return "";
-        start=next;end=Convert.ToDouble(row[1],CultureInfo.InvariantCulture);
-        offset=delay;epoch=clock.Epoch;
+        start=next;end=stop;
         return text=(string)row[2]??"";
     }
 }
@@ -276,7 +298,10 @@ public class MediaClock {
             Time=sec;break;
         }
     }
-    public double SubtitleTime(int delay){return Math.Max(0,Time-delay/1000.0);}
+    // MPC reports milliseconds. Keep exact cue edges after adjusting the
+    // offset (e.g. 1.400 - 0.100 must not fall just before 1.300).
+    internal static double Shift(double time,int delay){return delay==0?time:Math.Round(time-delay/1000.0,3);}
+    public double SubtitleTime(int delay){return Math.Max(0,Shift(Time,delay));}
     public string Position(bool full,int delay=0) {
         return SubtitleTime(delay).ToString("F3",CultureInfo.InvariantCulture)+(full?" 1 ":" 0 ")+Duration.ToString("F3",CultureInfo.InvariantCulture)+" "+Epoch;
     }

@@ -94,6 +94,38 @@ class ReviewPlayback(unittest.TestCase):
                 return result
         return ['复审'+r[2] for r in rows], 'reviewed'
 
+    def test_backseek_does_not_hide_ready_suffix_or_bridge_a_gap(self):
+        self.count=2
+        self.lines=14
+        self.enterContext(patch.object(live,'allocation',return_value=(4,4,False)))
+        positions=[]
+        def move(lines,*args):
+            if lines[0]=='1.0' and not positions:
+                self.position(3.4,1)
+                positions.append('jump')
+                return ['stale']*len(lines)
+            if lines[0]=='0.4':
+                self.position(8.4,1)
+                state=self.states[-1]
+                self.assertEqual(state['ranges'],[[2.75,4.25],[7.75,18]])
+                self.assertEqual([r[2] for r in state['rows'] if r[0]<=8.4<r[1]],['初译0.8'])
+                positions.append('visible')
+            return self.translate(lines,*args)
+        self.engine.translate.side_effect=move
+        state=self.play(t=8.4,source='ja',review='off')
+        self.assertEqual(positions,['jump','visible'])
+        self.assertEqual(len(state['rows']),28)
+
+    def test_first_draft_follows_clock_when_cold_start_passes_two_lines(self):
+        self.lines=6
+        def delayed(audio,language,**kw):
+            self.position(2.4)
+            return self.infer(audio,language,**kw)
+        self.model.transcribe.side_effect=delayed
+        result=self.play(t=0,review='off')
+        self.assertEqual(self.engine.translate.call_args_list[0].args[0],['0.2'])
+        self.assertEqual([s[2] for s in result['rows']],[f'初译0.{n}' for n in range(6)])
+
     def test_flow_interrupts_below_30_and_resumes_at_60(self):
         self.count = 8
         probes = []
@@ -323,12 +355,12 @@ class ReviewPlayback(unittest.TestCase):
         self.assertEqual([r[2] for r in batch[0]],[f'0.{i}' for i in range(8,16)])
         self.assertEqual([r[:2] for r in state['rows']],[[i+.25,i+.75] for i in range(16)])
 
-    def test_only_japanese_and_auto_to_chinese_change_cache_generation(self):
+    def test_all_translations_use_audio_generation_and_distinct_review_revisions(self):
         stat=self.movie.stat()
         self.model.transcribe.side_effect=lambda audio,language,**kw:self.infer(audio,language or 'ja',**kw)
         for source,target,revision in [('ja','zh','hy3-2212|proof4'),('auto','zh-Hant','hy3-2212|proof4'),
                                        ('en','zh','hy3-229|proof1'),('ja','fr','hy3-229')]:
-            tag=f'{self.movie.resolve()}|{stat.st_size}|{stat.st_mtime_ns}|0|{source}|turbo|{revision}'
+            tag=f'{self.movie.resolve()}|{stat.st_size}|{stat.st_mtime_ns}|0|{source}|turbo|{live.RECALL}|{revision}'
             if target!='fr':tag+='|natural|off'
             tag+='|' if target=='zh' else '||'+target
             key=hashlib.sha256(tag.encode()).hexdigest()[:16]

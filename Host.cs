@@ -11,8 +11,8 @@ using System.Collections.Generic;
 using System.Web.Script.Serialization;
 using System.Text.RegularExpressions;
 
-[assembly:AssemblyTitle("Kumo 多语字幕助手")]
-[assembly:AssemblyVersion("2.3.4.0")]
+[assembly:AssemblyTitle("Kumo")]
+[assembly:AssemblyVersion("2.3.7.0")]
 
 // Make the native MPC-HC endpoint independent of Forms, the tray and the overlay.
 // Only attach a managed window procedure after the system class has finished WM_NCCREATE.
@@ -44,6 +44,16 @@ sealed class PlayerEndpoint:NativeWindow,IDisposable {
 static class Startup {
     public static string Stage="初始化";
     public static readonly string Log=Path.Combine(Release.Data,"startup.log");
+    public static string Failure(){
+        if(!Ui.English)return Stage+"失败。";
+        switch(Stage){
+            case "应用更新":case "准备更新":return "The update failed.";
+            case "启动 MPC-HC":return "Could not start MPC-HC.";
+            case "播放器通信":return "Could not connect to the player.";
+            case "关闭字幕助手":return "Could not close the subtitle assistant.";
+            default:return "Could not start Kumo.";
+        }
+    }
     public static void Record(string stage,Exception e){
         try{
             Directory.CreateDirectory(Release.Data);
@@ -66,10 +76,6 @@ sealed class Host:IDisposable {
     [DllImport("user32.dll")] static extern IntPtr SendMessageTimeout(IntPtr h,int msg,IntPtr wp,ref Packet lp,uint flags,uint ms,out IntPtr result);
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h,out int pid);
     [DllImport("user32.dll")] static extern bool SetProcessDPIAware();
-    [DllImport("kernel32.dll",CharSet=CharSet.Unicode)]
-    static extern uint GetPrivateProfileInt(string section,string key,int fallback,string path);
-    [DllImport("kernel32.dll",CharSet=CharSet.Unicode,SetLastError=true)]
-    static extern bool WritePrivateProfileString(string section,string key,string value,string path);
     readonly Timer timer=new Timer{Interval=80};
     NotifyIcon tray;
     ContextMenuStrip menu;
@@ -98,23 +104,23 @@ sealed class Host:IDisposable {
         string before=options.Arguments(targetLang,lang);
         options.Faithful=faithful;options.Review=review;options.Quality=quality;
         try{options.Save(TranslationPref);}
-        catch(IOException){Tip("无法保存翻译设置，本次播放仍会生效");}
-        catch(UnauthorizedAccessException){Tip("没有权限保存翻译设置，本次播放仍会生效");}
+        catch(IOException){Tip(Ui.T("无法保存翻译设置，本次播放仍会生效","Translation settings apply until you close Kumo. Could not save them."));}
+        catch(UnauthorizedAccessException){Tip(Ui.T("没有权限保存翻译设置，本次播放仍会生效","Translation settings apply to this session. Access denied when saving."));}
         if(before!=options.Arguments(targetLang,lang))Reset();
     }
     public string ReviewInfo{
         get{
-            if(!ChineseTarget)return "翻译风格与审校仅用于简体中文和繁体中文。";
-            if(Review==ReviewMode.Off)return "审校已关闭，直接播放初译。";
-            if(clock.Buffer.TimedOut)return "审校超过 60 秒无进展，已恢复播放，优先显示已有字幕。";
+            if(!ChineseTarget)return Ui.T("翻译风格与审校仅用于简体中文和繁体中文。","Style and review apply only to Chinese subtitles.");
+            if(Review==ReviewMode.Off)return Ui.T("审校已关闭，直接播放初译。","Review off. Showing the first translation.");
+            if(clock.Buffer.TimedOut)return Ui.T("审校超过 60 秒无进展，已恢复播放，优先显示已有字幕。","Review timed out after 60 s. Playback resumed.");
             string hint="";
             if(options.Contextual){
-                if(!TranslationOptions.SemanticSource(lang))hint="非日语沿用普通审校。";
-                else if(lang=="auto")hint=Review==ReviewMode.Prefer?"仅日语用复译优先。":"仅日语用语义审校。";
+                if(!TranslationOptions.SemanticSource(lang))hint=Ui.T("非日语沿用普通审校。","Standard review outside Japanese. ");
+                else if(lang=="auto")hint=Review==ReviewMode.Prefer?Ui.T("仅日语用复译优先。","Retranslate for Japanese. "):Ui.T("仅日语用语义审校。","Context for Japanese. ");
             }
             if(working==""||(!snap.done&&snap.review_total==0&&String.IsNullOrWhiteSpace(snap.review_note)))
-                return hint+(Quality?"审完当前段再播，点击播放可跳过等待。":"先播初译，后台审校不改动当前字幕。");
-            return hint+snap.ReviewProgress();
+                return hint+(Quality?Ui.T("审完当前段再播，点击播放可跳过等待。","Press Play to skip review."):Ui.T("先播初译，后台审校不改动当前字幕。","Drafts appear first."));
+            return hint+Display(snap.ReviewProgress());
         }
     }
     double BufferTime{get{return clock.SubtitleTime(delay);}}
@@ -122,9 +128,9 @@ sealed class Host:IDisposable {
     DateTime startedAt;
     public int Goal{get{return goal;}set{if(goal!=value){goal=value;clock.Buffer.Seek();SavePrefs();}}}
     public bool Fast{get{return fast.Checked;}set{fast.Checked=value;}}
-    public bool CanReplay{get{return clock.Loaded&&working!=""&&snap.Replay(clock.Time)>=0;}}
+    public bool CanReplay{get{return clock.Loaded&&working!=""&&snap.Replay(clock.Time,delay)>=0;}}
     public void Replay(){
-        double pos=snap.Replay(clock.Time);
+        double pos=snap.Replay(clock.Time,delay);
         if(pos<0||working==""||!clock.Loaded)return;
         if(!Send(0xA0002000,Math.Max(0,pos-.10).ToString("F3",System.Globalization.CultureInfo.InvariantCulture)))return;
         currentCue.Clear();clock.Buffer.Seek();
@@ -138,12 +144,13 @@ sealed class Host:IDisposable {
     PerformanceData performance;
     public string RecognitionInfo{
         get{
-            if(working=="")return Whole?"整片预读已开启，暂停时继续识别":"限量预读，暂停时继续识别";
-            if(performance!=null&&performance.asr_total>0)return performance.RecognitionProgress();
-            return snap.done?"识别进度  ·  字幕已就绪":"识别进度待统计";
+            if(working=="")return Whole?Ui.T("整片预读已开启，暂停时继续识别","Full video · Processing continues while paused."):Ui.T("限量预读，暂停时继续识别","Limited lookahead · Processing continues while paused.");
+            if(performance!=null&&performance.asr_total>0)return Display(performance.RecognitionProgress());
+            return snap.done?Ui.T("识别进度  ·  字幕已就绪","Speech recognition complete"):Ui.T("识别进度待统计","Waiting for speech recognition");
         }
     }
-    public string PerformanceInfo{
+    public string PerformanceInfo{get{return Display(RawPerformance);}}
+    string RawPerformance{
         get{
             if(performance==null)return snap.done?"字幕已完成":"正在准备性能统计";
             if(snap.done&&performance.asr_seconds==0&&performance.mt_seconds==0)return "字幕已就绪";
@@ -153,7 +160,8 @@ sealed class Host:IDisposable {
             return performance.mode+"\n"+speeds+estimate;
         }
     }
-    public string BufferInfo {
+    public string BufferInfo{get{return Display(RawBuffer);}}
+    string RawBuffer {
         get{
             if(working=="")return "字幕就绪后显示已生成句数和可连续播放时长";
             int rows=snap.rows==null?0:snap.rows.Length;
@@ -185,10 +193,11 @@ sealed class Host:IDisposable {
     string targetLang="zh";
     string modelWarning="";
     public bool SpeechOnly{get{return targetLang=="original";}}
-    public string TargetName{get{return languages.ContainsKey(targetLang)?languages[targetLang]:targetLang.Substring(7);}}
-    public string[] Languages{get{return languages.Values.ToArray();}}
+    static string LanguageName(string name){return Ui.English?StatusText.Language(name):name;}
+    public string TargetName{get{return languages.ContainsKey(targetLang)?LanguageName(languages[targetLang]):targetLang.Substring(7);}}
+    public string[] Languages{get{return languages.Values.Select(LanguageName).ToArray();}}
     readonly string[][] Sources="auto 自动识别|ja 日语|en 英语|ko 韩语|zh 中文|fr 法语|de 德语|es 西班牙语|it 意大利语|ru 俄语|pt 葡萄牙语|th 泰语|vi 越南语|ar 阿拉伯语|hi 印地语".Split('|').Select(x=>x.Split(' ')).ToArray();
-    public string[] SourceNames{get{return Sources.Select(x=>x[1]).ToArray();}}
+    public string[] SourceNames{get{return Sources.Select(x=>LanguageName(x[1])).ToArray();}}
     public int SourceIndex{get{return Array.FindIndex(Sources,x=>x[0]==lang);}}
     static bool ValidName(string s){return Regex.IsMatch(s,@"^\p{L}[\p{L} -]{0,31}\z");}
     // Keep the seven-line format intact, including the device on the last
@@ -226,10 +235,10 @@ sealed class Host:IDisposable {
     }
     internal static string ModelConflict(string speech,string translation,string source,string target){
         if(source!="auto"&&source!="ja"&&speech=="anime")
-            return "Anime Whisper 仅识别日语。请选择日语或自动识别，其他语言请用 Turbo 或 Small。";
+            return Ui.T("Anime Whisper 仅识别日语。请选择日语或自动识别，其他语言请用 Turbo 或 Small。","Anime Whisper supports Japanese only. Select Japanese or Auto. Use Turbo or Small for other languages.");
         if(translation=="sakura"&&target!="original"&&
            ((source!="auto"&&source!="ja")||(target!="zh"&&target!="zh-Hant")))
-            return "SakuraLLM 仅支持日语译为简体或繁体中文。其他语言请用 Hy-MT3-7B。";
+            return Ui.T("SakuraLLM 仅支持日语译为简体或繁体中文。其他语言请用 Hy-MT3-7B。","SakuraLLM translates Japanese into Simplified or Traditional Chinese only. Use Hy-MT3-7B for other languages.");
         return "";
     }
     internal static string EffectiveSource(string speech,string translation,string source,string target){
@@ -242,16 +251,16 @@ sealed class Host:IDisposable {
         failedGpuKeys.Contains(AsrKey(clock.FileName,clock.Track,mode,EffectiveSource(mode,mt,lang,targetLang)));}}
     public string ModelHint{
         get{
-            string auto=lang=="auto"&&EffectiveSource(mode,mt,lang,targetLang)=="ja"?"当前按日语识别。":"";
-            string detail=modelWarning!=""?modelWarning:auto+(targetLang=="original"?
-                "原文模式只需下载语音识别模型。":"已有模型立即启用，缺少时点下方下载。");
-            return detail+(mt=="sakura"?"\nSakuraLLM 仅限非商用（CC BY-NC-SA 4.0）":"");
+            string auto=lang=="auto"&&EffectiveSource(mode,mt,lang,targetLang)=="ja"?Ui.T("当前按日语识别。","Japanese speech only. "):"";
+            string detail=modelWarning!=""?Display(modelWarning):auto+(targetLang=="original"?
+                Ui.T("原文模式只需下载语音识别模型。","Original subtitles only need a speech model."):Ui.T("已有模型立即启用，缺少时点下方下载。","Installed models work now. Download missing ones below."));
+            return detail+(mt=="sakura"?Ui.T("\nSakuraLLM 仅限非商用（CC BY-NC-SA 4.0）","\nSakuraLLM is for noncommercial use only (CC BY-NC-SA 4.0)."):"");
         }
     }
     bool Compatible(string speech,string translation,string source,string target){
         string message=ModelConflict(speech,translation,source,target);
         if(message=="")return true;
-        MessageBox.Show(message,"模型语言限制");
+        MessageBox.Show(message,Ui.T("模型语言限制","Unsupported language combination"));
         return false;
     }
     public void SetModels(string speech,string translation){
@@ -270,21 +279,28 @@ sealed class Host:IDisposable {
         lang=source;modelWarning="";SavePrefs();Reset();
     }
     void SavePrefs(){try{File.WriteAllLines(Pref,new[]{Wait?"1":"0",lang,targetLang,Whole?"1":"0",Fast?"1":"0",goal.ToString(),gpuMode});}catch(IOException){}}
+    internal static string TargetCode(Dictionary<string,string> map,string name){
+        // Match either display language and use the canonical code. The
+        // spoken language and the target never depend on the UI locale.
+        if(String.Equals(name,"Original",StringComparison.OrdinalIgnoreCase)||name=="原文")return "original";
+        return map.FirstOrDefault(p=>p.Value==name||String.Equals(p.Key,name,StringComparison.OrdinalIgnoreCase)
+            ||String.Equals(StatusText.Language(p.Value),name,StringComparison.OrdinalIgnoreCase)).Key;
+    }
     public void SetTarget(string name){
         name=name.Trim();
-        string code=languages.FirstOrDefault(p=>p.Value==name||p.Key==name).Key;
+        string code=TargetCode(languages,name);
         if(code==null){
-            if(!ValidName(name)){MessageBox.Show("请选择列表中的语言，或输入语言名称，例如 Icelandic（最多 32 个字母或汉字，可含空格与连字符）。","字幕目标语言");return;}
+            if(!ValidName(name)){MessageBox.Show(Ui.T("请选择列表中的语言，或输入语言名称，例如 Icelandic（最多 32 个字母或汉字，可含空格与连字符）。","Choose a language or enter its name, such as Icelandic. Use up to 32 letters, spaces or hyphens."),Ui.T("字幕目标语言","Subtitle language"));return;}
             code="custom-"+name;
         }
         if(code!=targetLang){
             if(!Compatible(mode,mt,lang,code)){if(panel!=null)panel.SyncTarget();return;}
             targetLang=code;modelWarning="";SavePrefs();Reset();
             if(!Downloading)RefreshReady();
-            Say(!ready&&!Downloading?MissingModel:"字幕目标语言 · "+TargetName);
+            Say(!ready&&!Downloading?MissingModel:"字幕目标语言 · "+targetLang);
             if(!ready&&!Downloading&&(panel==null||!panel.Visible))ShowPanel();
         }
-        output.Text="目标语言   "+TargetName;
+        output.Text=Ui.T("目标语言   ","Subtitle language   ")+TargetName;
         if(panel!=null)panel.SyncTarget();
     }
     public bool Whole {get{return full.Checked;}set{full.Checked=value;}}
@@ -338,38 +354,39 @@ sealed class Host:IDisposable {
     }
     string GpuKind{get{return NextGpuComponent(gpuMode,GpuReadyFor("gpu"),GpuReadyFor("gpu-translation"));}}
     public bool GpuReady{get{return GpuReadyFor(GpuKind);}}
-    public string GpuComponent{get{return GpuKind=="gpu"?"GPU 识别组件":"GPU 翻译组件";}}
+    public bool SpeechGpuComponent{get{return GpuKind=="gpu";}}
+    public string GpuComponent{get{return GpuKind=="gpu"?Ui.T("GPU 识别组件","GPU speech"):Ui.T("GPU 翻译组件","GPU translation");}}
     public bool CanRetryGpu{get{return performance!=null&&performance.gpu_note!=null&&
         performance.gpu_note.EndsWith("已切换 CPU")&&GpuReadyFor("gpu-translation")&&
         (gpuMode=="auto"||gpuMode=="gpu-both"||gpuMode=="gpu-mt"||gpuMode=="gpu-assist");}}
     public string AssistInfo{
         get{
             if(gpuMode!="gpu-assist")return "";
-            if(AsrFailed)return "本次播放已停止 GPU 辅助识别";
+            if(AsrFailed)return Ui.T("本次播放已停止 GPU 辅助识别","GPU assistance stopped for this video.");
             if(performance!=null&&(performance.assist_done>0||!String.IsNullOrWhiteSpace(performance.assist_note)))
-                return performance.AssistProgress();
-            return "GPU 优先翻译，空闲时协助 CPU 识别对白";
+                return Display(performance.AssistProgress());
+            return Ui.T("GPU 优先翻译，空闲时协助 CPU 识别对白","The GPU translates first and helps with speech when idle.");
         }
     }
     public string GpuStatus{
         get{
-            if(GpuDownloading)return gpuStatus;
-            if(gpuMode=="cpu")return "使用 CPU 识别和翻译";
-            string note=performance==null?"":performance.gpu_note??"";
+            if(GpuDownloading)return Display(gpuStatus);
+            if(gpuMode=="cpu")return Ui.T("使用 CPU 识别和翻译","Speech and translation run on the CPU.");
+            string note=performance==null?"":Display(performance.gpu_note??"");
             if(AsrFailed)
-                note="GPU 识别中断，已改用 CPU 识别"+(note==""?"":"\n"+note);
+                note=Ui.T("GPU 识别中断，已改用 CPU 识别","GPU recognition stopped. Using CPU speech.")+(note==""?"":"\n"+note);
             if(!GpuReady){
-                string missing="请安装 "+GpuComponent;
-                if(GpuKind=="gpu"&&GpuReadyFor("gpu-translation"))missing="已安装 GPU 翻译组件，请安装 GPU 识别组件";
-                string detail=note!=""?note:gpuStatus;
-                if(detail==""&&!File.Exists(Path.Combine(Environment.SystemDirectory,"nvcuda.dll")))detail="未检测到 NVIDIA 驱动，当前使用 CPU";
+                string missing=Ui.T("请安装 ","Install ")+GpuComponent;
+                if(GpuKind=="gpu"&&GpuReadyFor("gpu-translation"))missing=Ui.T("已安装 GPU 翻译组件，请安装 GPU 识别组件","GPU translation installed. Install GPU speech.");
+                string detail=note!=""?note:Display(gpuStatus);
+                if(detail==""&&!File.Exists(Path.Combine(Environment.SystemDirectory,"nvcuda.dll")))detail=Ui.T("未检测到 NVIDIA 驱动，当前使用 CPU","NVIDIA driver not detected. Using CPU.");
                 return detail==""?missing:missing+"\n"+detail;
             }
             if(note!="")return note;
-            if(gpuStatus!="")return gpuStatus;
-            if(gpuMode=="gpu-asr")return "已选择 GPU 识别 + CPU 翻译，实际设备见性能栏";
-            if(gpuMode=="gpu-mt")return "已选择 CPU 识别 + GPU 翻译，实际设备见性能栏";
-            return "GPU 识别和翻译组件已安装，实际设备见性能栏";
+            if(gpuStatus!="")return Display(gpuStatus);
+            if(gpuMode=="gpu-asr")return Ui.T("已选择 GPU 识别 + CPU 翻译，实际设备见性能栏","GPU speech and CPU translation selected. See live usage above.");
+            if(gpuMode=="gpu-mt")return Ui.T("已选择 CPU 识别 + GPU 翻译，实际设备见性能栏","CPU speech and GPU translation selected. See live usage above.");
+            return Ui.T("GPU 识别和翻译组件已安装，实际设备见性能栏","GPU components installed. See live usage above.");
         }
     }
     public string DeviceMode{
@@ -395,17 +412,63 @@ sealed class Host:IDisposable {
     string MissingModel{get{
         return SpeechReady(Path.Combine(Data,"models"),mode)?"语音模型已保留，请下载 "+(mt=="sakura"?"SakuraLLM":"Hy-MT3-7B")+" 启用翻译":"请下载或导入所选语音模型";
     }}
+    string rawStatus="正在打开播放器";
+    internal static string Display(string s){
+        if(!Ui.English||String.IsNullOrEmpty(s))return s;
+        switch(s){
+            case "正在打开播放器":return "Opening player";
+            case "模型就绪，请打开本地视频":return "Models ready. Open a local video.";
+            case "请下载或导入所选语音模型":return "Download or import the selected speech model.";
+            case "语音模型已保留，请下载 Hy-MT3-7B 启用翻译":return "Speech ready. Download Hy-MT3-7B to translate.";
+            case "语音模型已保留，请下载 SakuraLLM 启用翻译":return "Speech ready. Download SakuraLLM to translate.";
+            case "已切换模型":return "Model selection updated";
+            case "所选模型不支持当前语言，已切换到通用模型":return "Unsupported language. Using a multilingual model.";
+            case "正在检查模型文件":return "Checking model files";
+            case "已停止，稍后可继续下载":return "Download paused. You can resume later.";
+            case "正在重新尝试 GPU 翻译":return "Retrying GPU translation";
+            case "下载已停止，可从原进度继续":return "Download paused. You can resume later.";
+            case "另一个窗口正在下载组件":return "Another window is downloading the components.";
+            case "正在准备 GPU 组件":return "Preparing GPU components";
+            case "GPU 组件下载失败":return "GPU download failed";
+            case "GPU 识别组件已就绪，翻译使用 CPU":return "GPU speech ready. Translation uses the CPU.";
+            case "GPU 识别组件已就绪":return "GPU speech ready";
+            case "GPU 翻译组件已就绪":return "GPU translation ready";
+            case "GPU 识别和翻译组件已就绪":return "GPU speech and translation ready";
+            case "GPU 组件下载失败，可以重试":return "GPU download failed. Try again.";
+            case "模型已就绪":return "Models ready";
+            case "下载失败，右键托盘图标查看错误或续传":return "Download failed. Right-click the tray icon for details.";
+            case "AI 字幕已关闭":return "AI subtitles are off";
+            case "请打开本地视频":return "Open a local video";
+            case "正在打开音轨":return "Opening audio track";
+            case "GPU 识别中断，正在用 CPU 继续识别":return "GPU speech interrupted. Continuing on CPU.";
+            case "AI 进程意外退出，请检查内存和 VC++ 运行库":return "AI stopped. Check memory and the VC++ runtime.";
+        }
+        const string model="无法保存模型选择 · ",assistant="字幕助手 · ";
+        if(s.StartsWith(model,StringComparison.Ordinal))return "Could not save model selection · "+s.Substring(model.Length);
+        if(s.StartsWith(assistant,StringComparison.Ordinal))return "Subtitle assistant · "+StatusText.English(s.Substring(assistant.Length));
+        return StatusText.English(s);
+    }
+    string StatusLabel(string raw){
+        if(raw.StartsWith("字幕目标语言 · ",StringComparison.Ordinal))
+            return Ui.T("字幕目标语言 · ","Subtitle language · ")+TargetName;
+        return Display(raw);
+    }
+    void RefreshStatus(){
+        status.Text=StatusLabel(rawStatus);
+        string t="Kumo · "+status.Text;
+        if(tray!=null)tray.Text=t.Substring(0,Math.Min(62,t.Length));
+    }
     void Say(string s,int value=0){
         progress=value;
-        if(String.IsNullOrEmpty(s)||s==status.Text)return;
-        status.Text=s;string t="Kumo · "+s;if(tray!=null)tray.Text=t.Substring(0,Math.Min(62,t.Length));
+        if(String.IsNullOrEmpty(s)||s==rawStatus)return;
+        rawStatus=s;RefreshStatus();
         if(s!=notice&&clock.Loaded&&s.Length<160)notice=s;
     }
-    void Tip(string s){if(tray!=null)tray.ShowBalloonTip(3000,"Kumo 本地字幕",s,ToolTipIcon.Info);}
+    void Tip(string s){if(tray!=null)tray.ShowBalloonTip(3000,Ui.T("Kumo 本地字幕","Kumo subtitles"),s,ToolTipIcon.Info);}
     void Open(string path){Process.Start(new ProcessStartInfo(path){UseShellExecute=true});}
     void SetDelay(int n){
         if(n!=delay){currentCue.Clear();clock.Epoch++;}
-        delay=n;offset.Text="字幕时间   "+(n>0?"+":"")+n+" ms";
+        delay=n;offset.Text=Ui.T("字幕时间   ","Subtitle timing   ")+(n>0?"+":"")+n+" ms";
     }
     bool ShowPanel(){
         try{
@@ -416,7 +479,7 @@ sealed class Host:IDisposable {
         }catch(Exception ex){
             Startup.Record("字幕面板",ex);
             if(panel!=null){panel.Dispose();panel=null;}
-            Tip("字幕面板未能打开，双击图标可重试。诊断已保存到 KumoData。");
+            Tip(Ui.T("字幕面板未能打开，双击图标可重试。诊断已保存到 KumoData。","Could not open the panel. Double-click the tray icon to retry. See the log in KumoData."));
             return false;
         }
     }
@@ -444,7 +507,7 @@ sealed class Host:IDisposable {
         }catch(Exception ex){
             Startup.Record("字幕显示层",ex);overlayRetry=DateTime.UtcNow.AddSeconds(2);
             if(caption!=null){try{caption.Dispose();}catch{}caption=null;}
-            if(!overlayWarned){overlayWarned=true;Tip("字幕显示暂时中断，正在重试。");}
+            if(!overlayWarned){overlayWarned=true;Tip(Ui.T("字幕显示暂时中断，正在重试。","Subtitle display interrupted. Retrying."));}
         }
     }
     void ReleaseLock(){if(ownsLock){modelLock.ReleaseMutex();ownsLock=false;}}
@@ -452,7 +515,7 @@ sealed class Host:IDisposable {
         if(Downloading||GpuDownloading)return;
         try{
             try{ownsLock=modelLock.WaitOne(0);}catch(System.Threading.AbandonedMutexException){ownsLock=true;}
-            if(!ownsLock){MessageBox.Show("另一个 Kumo 窗口正在准备模型。","Kumo");return;}
+            if(!ownsLock){MessageBox.Show(Ui.T("另一个 Kumo 窗口正在准备模型。","Another Kumo window is setting up the models."),"Kumo");return;}
             Reset();ready=false;enabled.Checked=true;
             string selection=ModelChoice(mode,mt);
             File.WriteAllText(Settings,selection,Encoding.ASCII);File.Delete(download);
@@ -478,12 +541,12 @@ sealed class Host:IDisposable {
         if(Downloading||gpuMode=="cpu")return;
         if(CanRetryGpu&&GpuReady){RetryGpuTranslation();return;}
         if(!File.Exists(Path.Combine(Environment.SystemDirectory,"nvcuda.dll"))){
-            MessageBox.Show("未找到 NVIDIA CUDA 驱动。请安装适合显卡的 NVIDIA 驱动后重试。","GPU 组件");
+            MessageBox.Show(Ui.T("未找到 NVIDIA CUDA 驱动。请安装适合显卡的 NVIDIA 驱动后重试。","No NVIDIA CUDA driver found. Install the driver for your graphics card and try again."),Ui.T("GPU 组件","GPU components"));
             return;
         }
-        string detail=GpuKind=="gpu"?"从 NVIDIA 下载识别所需的 CUDA 运行库，约 1.56 GB。":
-            "下载 llama.cpp CUDA 翻译引擎，约 388 MB。已有的 CUDA 运行库会先检查复用，必要时另下载约 391 MB 的匹配运行库。";
-        if(MessageBox.Show(detail+"\n\n下载期间可以继续播放，组件就绪后可离线使用。",GpuComponent,
+        string detail=GpuKind=="gpu"?Ui.T("从 NVIDIA 下载识别所需的 CUDA 运行库，约 1.56 GB。","Download the CUDA runtime for speech recognition from NVIDIA (about 1.56 GB)."):
+            Ui.T("下载 llama.cpp CUDA 翻译引擎，约 388 MB。已有的 CUDA 运行库会先检查复用，必要时另下载约 391 MB 的匹配运行库。","Download the llama.cpp CUDA translation engine (about 388 MB). A compatible CUDA runtime will be reused if available. Otherwise another 391 MB is required.");
+        if(MessageBox.Show(detail+Ui.T("\n\n下载期间可以继续播放，组件就绪后可离线使用。","\n\nPlayback can continue during the download. The components work offline once installed."),GpuComponent,
             MessageBoxButtons.OKCancel,MessageBoxIcon.Information)!=DialogResult.OK)return;
         try{
             try{ownsLock=modelLock.WaitOne(0);}catch(System.Threading.AbandonedMutexException){ownsLock=true;}
@@ -510,57 +573,99 @@ sealed class Host:IDisposable {
                 Reset();
             }else if(gpuMode!="cpu"&&GpuKind==gpuInstallKind)Reset();
         }else if(state==null||!state.error)gpuStatus="GPU 组件下载失败，可以重试";
-        Tip(gpuStatus);
+        Tip(Display(gpuStatus));
+    }
+    readonly List<Action> menuLabels=new List<Action>();
+    void LabelItem(ToolStripItem item,string zh,string en){
+        menuLabels.Add(()=>item.Text=Ui.T(zh,en));
+    }
+    void AddAction(ToolStripItemCollection items,string zh,string en,EventHandler click){
+        LabelItem(items.Add(zh,null,click),zh,en);
+    }
+    void RefreshMenu(){
+        foreach(var apply in menuLabels)apply();
+        output.Text=Ui.T("目标语言   ","Subtitle language   ")+TargetName;
+        SetDelay(delay);
+        RefreshStatus();
+    }
+    public void SetEnglish(bool english){
+        if(Ui.English==english)return;
+        bool saved=Ui.Choose(english);
+        RefreshMenu();
+        if(caption!=null&&!caption.IsDisposed)caption.Text=Ui.T("Kumo AI 字幕","Kumo AI subtitles");
+        if(panel!=null&&!panel.IsDisposed){
+            panel.ApplyLanguage();
+            panel.UpdateDisplay(clock.FileName,status.Text,progress,ready,Downloading);
+        }
+        if(!saved)MessageBox.Show(Ui.T("未能保存界面语言，本次运行仍会生效。","Could not save the interface language. It will apply for this session."),"Kumo");
+        else Tip(Ui.T("界面语言已更改。重新打开 Kumo 后，播放器菜单也会切换。","Kumo language changed. Reopen Kumo to switch the MPC-HC menus."));
     }
     void InitMenu(){
         tray.Icon=Icon.ExtractAssociatedIcon(Path.Combine(Root,"Kumo.exe"));
         tray.ContextMenuStrip=menu;
         status.Enabled=false;menu.Items.Add(status);
-        menu.Items.Add("字幕面板与模型下载…",null,(s,e)=>ShowPanel());
+        AddAction(menu.Items,"字幕面板与模型下载…","Subtitle panel and models…",(s,e)=>ShowPanel());
+        var locale=new ToolStripMenuItem("Language / 界面语言");
+        var en=new ToolStripMenuItem("English");
+        var zh=new ToolStripMenuItem("简体中文");
+        en.Click+=(s,e)=>SetEnglish(true);
+        zh.Click+=(s,e)=>SetEnglish(false);
+        locale.DropDownItems.Add(en);locale.DropDownItems.Add(zh);
+        menuLabels.Add(()=>{en.Checked=Ui.English;zh.Checked=!Ui.English;});
+        menu.Items.Add(locale);
         menu.Items.Add(new ToolStripSeparator());menu.Items.Add(enabled);
+        LabelItem(enabled,"启用 AI 多语字幕","Enable AI subtitles");
+        LabelItem(wait,"等字幕就绪再播","Wait for subtitles before playback");
+        LabelItem(full,"持续预译整片并保存 SRT","Process the entire video and save SRT");
+        LabelItem(fast,"高性能预读","High-performance processing");
+        LabelItem(replay,"回看最近已译对白","Replay last subtitled line");
         enabled.Click+=(s,e)=>{Reset();if(enabled.Checked&&!ready)ShowPanel();};
         menu.Items.Add(wait);menu.Items.Add(full);menu.Items.Add(fast);
         menu.Items.Add(replay);replay.Click+=(s,e)=>Replay();
         menu.Opening+=(s,e)=>replay.Enabled=CanReplay;
         var langs=new ToolStripMenuItem("对白语言");
+        LabelItem(langs,"对白语言","Spoken language");
         foreach(var x in Sources){
             var item=new ToolStripMenuItem(x[1]);
+            menuLabels.Add(()=>item.Text=LanguageName(x[1]));
             item.Click+=(s,e)=>SetSource(langs.DropDownItems.IndexOf(item));
             langs.DropDownOpening+=(s,e)=>item.Checked=x[0]==lang;
             langs.DropDownItems.Add(item);
         }
         menu.Items.Add(langs);
-        output.Text="目标语言   "+TargetName;
-        foreach(var name in Languages.Take(12)){
-            var item=new ToolStripMenuItem(name);
-            item.Click+=(s,e)=>SetTarget(item.Text);
-            output.DropDownOpening+=(s,e)=>item.Checked=item.Text==TargetName;
+        foreach(var code in languages.Keys.Take(12)){
+            var item=new ToolStripMenuItem();
+            menuLabels.Add(()=>item.Text=LanguageName(languages[code]));
+            item.Click+=(s,e)=>SetTarget(code);
+            output.DropDownOpening+=(s,e)=>item.Checked=code==targetLang;
             output.DropDownItems.Add(item);
         }
-        output.DropDownItems.Add("全部语言与自定义…",null,(s,e)=>{if(ShowPanel())panel.FocusTarget();});
+        AddAction(output.DropDownItems,"全部语言与自定义…","All languages and custom…",(s,e)=>{if(ShowPanel())panel.FocusTarget();});
         menu.Items.Add(output);SetDelay(0);
-        offset.DropDownItems.Add("提前 100 ms",null,(s,e)=>SetDelay(delay-100));
-        offset.DropDownItems.Add("推迟 100 ms",null,(s,e)=>SetDelay(delay+100));
-        offset.DropDownItems.Add("恢复同步",null,(s,e)=>SetDelay(0));menu.Items.Add(offset);
-        menu.Items.Add("打开字幕文件夹",null,(s,e)=>Open(OutDir));
-        menu.Items.Add("编辑人名和术语表…",null,(s,e)=>{
+        AddAction(offset.DropDownItems,"提前 100 ms","100 ms earlier",(s,e)=>SetDelay(delay-100));
+        AddAction(offset.DropDownItems,"推迟 100 ms","100 ms later",(s,e)=>SetDelay(delay+100));
+        AddAction(offset.DropDownItems,"恢复同步","Reset timing",(s,e)=>SetDelay(0));menu.Items.Add(offset);
+        AddAction(menu.Items,"打开字幕文件夹","Open subtitle folder",(s,e)=>Open(OutDir));
+        AddAction(menu.Items,"编辑人名和术语表…","Edit names and glossary…",(s,e)=>{
             string terms=Path.Combine(Data,"terms.txt");if(!File.Exists(terms))File.WriteAllText(terms,"",Encoding.UTF8);
-            Process.Start("notepad.exe",Quote(terms));Tip("每行填写原名和译名，保存后点“重新加载字幕”。使用前 400 字。");
+            Process.Start("notepad.exe",Quote(terms));Tip(Ui.T("每行填写原名和译名，保存后点“重新加载字幕”。使用前 400 字。","Enter one name and its translation per line. Save, then choose Reload subtitles. Only the first 400 characters are used."));
         });
-        menu.Items.Add("重新加载字幕",null,(s,e)=>Reset());
+        AddAction(menu.Items,"重新加载字幕","Reload subtitles",(s,e)=>Reset());
         menu.Items.Add(new ToolStripSeparator());
-        menu.Items.Add("查看最近错误",null,(s,e)=>{
+        AddAction(menu.Items,"查看最近错误","View latest error",(s,e)=>{
             var logs=Directory.GetFiles(Run,"*.log").OrderByDescending(x=>File.GetLastWriteTimeUtc(x)).ToArray();
-            if(logs.Length>0)Open(logs[0]);else if(File.Exists(Startup.Log))Open(Startup.Log);else Tip("本次运行还没有错误日志。");
+            if(logs.Length>0)Open(logs[0]);else if(File.Exists(Startup.Log))Open(Startup.Log);else Tip(Ui.T("本次运行还没有错误日志。","No error log for this session."));
         });
-        menu.Items.Add("检查更新…",null,(s,e)=>UpdateUI.Check(false));
+        AddAction(menu.Items,"检查更新…","Check for updates…",(s,e)=>UpdateUI.Check(false));
         var auto=new ToolStripMenuItem("启动时检查更新"){Checked=File.Exists(Release.Auto),CheckOnClick=true};
         auto.Click+=(s,e)=>{try{if(auto.Checked){File.WriteAllText(Release.Auto,"1");UpdateUI.Check(false);}else File.Delete(Release.Auto);}
             catch(Exception ex){auto.Checked=File.Exists(Release.Auto);MessageBox.Show(ex.Message,"Kumo");}};
         menu.Items.Add(auto);
-        menu.Items.Add("使用说明",null,(s,e)=>Open(Path.Combine(Root,"使用说明.txt")));
-        menu.Items.Add("退出字幕助手",null,(s,e)=>Application.ExitThread());
+        LabelItem(auto,"启动时检查更新","Check for updates at startup");
+        AddAction(menu.Items,"使用说明","User guide",(s,e)=>Open(Path.Combine(Root,"使用说明.txt")));
+        AddAction(menu.Items,"退出字幕助手","Exit subtitle assistant",(s,e)=>Application.ExitThread());
         tray.DoubleClick+=(s,e)=>ShowPanel();
+        RefreshMenu();
         tray.Visible=true;
     }
     public Host(Process mpc,PlayerEndpoint endpoint){
@@ -643,9 +748,9 @@ sealed class Host:IDisposable {
         var state=Snapshot.Parse(File.ReadAllText(job,Encoding.UTF8));
         bool firstLine=(snap.rows==null||snap.rows.Length==0)&&state.rows!=null&&state.rows.Length>0;
         last=stamp;snap=state;Say(snap.message,snap.progress);
-        if(firstLine&&snap.Replay(clock.Time)>=0&&snap.At(clock.Time)=="")
-            Tip("首批字幕已生成。双击托盘图标可回看已译对白，或启用缓冲后播放。");
-        if(snap.error){Tip(snap.message);ReleasePause();}
+        if(firstLine&&snap.Replay(clock.Time,delay)>=0&&snap.At(MediaClock.Shift(clock.Time,delay))=="")
+            Tip(Ui.T("首批字幕已生成。双击托盘图标可回看已译对白，或启用缓冲后播放。","First subtitles ready. Double-click the tray icon to replay a line or wait for subtitles before playback."));
+        if(snap.error){Tip(Display(snap.message));ReleasePause();}
     }
     void Tick(){
         if(player.HasExited){Application.ExitThread();return;}
@@ -675,7 +780,7 @@ sealed class Host:IDisposable {
                 if(clock.Loaded)Send(0xA0003007);
             }
             if(clock.Loaded)Send(0xA0003004);
-            if(notice!=""&&iteration%15==0){Send(0xA0005001,"AI · "+notice);notice="";}
+            if(notice!=""&&iteration%15==0){Send(0xA0005001,"AI · "+StatusLabel(notice));notice="";}
         }
         if(panel!=null&&panel.Visible&&iteration%3==0)panel.UpdateDisplay(clock.FileName,status.Text,progress,ready,Downloading);
         if(iteration%6==1)PollGpu();
@@ -690,7 +795,7 @@ sealed class Host:IDisposable {
                 downloader.Dispose();downloader=null;ReleaseLock();
                 if(ready)Say("模型已就绪",100);
                 else if(installed)Say(MissingModel);
-                else if(!status.Text.Contains("失败"))Say("下载失败，右键托盘图标查看错误或续传");
+                else if(!rawStatus.Contains("失败"))Say("下载失败，右键托盘图标查看错误或续传");
                 Tip(status.Text);
             }
             return;
@@ -735,16 +840,16 @@ sealed class Host:IDisposable {
         bool timedOut=clock.Buffer.TimedOut;
         uint action=clock.Buffer.Update(clock.PlaybackMode==0,snap,at,clock.Duration,Wait,goal,quality,Environment.TickCount);
         SendBuffer(action);
-        if(!timedOut&&clock.Buffer.TimedOut)Send(0xA0005001,"审校超时，已恢复播放");
+        if(!timedOut&&clock.Buffer.TimedOut)Send(0xA0005001,Ui.T("审校超时，已恢复播放","Review timed out. Playback resumed."));
         string line=currentCue.Read(snap,clock,delay,!quality||available||snap.error||clock.Buffer.Bypassing);
         DisplayLine(line);
         if(iteration%25==0&&!snap.error&&!snap.done&&line.Length==0){
             double elapsed=(DateTime.UtcNow-startedAt).TotalSeconds;
             if(clock.Buffer.Waiting){
-                string amount=!Wait||goal==0?"当前段":FormatTime(snap.Ahead(at,quality))+" / "+FormatTime(goal);
-                Send(0xA0005001,(quality?"等待审校 ":"AI 缓冲 ")+amount+" · 点击播放可跳过");
+                string amount=!Wait||goal==0?Ui.T("当前段","Current segment"):FormatTime(snap.Ahead(at,quality))+" / "+FormatTime(goal);
+                Send(0xA0005001,(quality?Ui.T("等待审校 ","Waiting for review "):Ui.T("AI 缓冲 ","Buffering subtitles "))+amount+Ui.T(" · 点击播放可跳过"," · Press Play to skip"));
             }else if(!available&&elapsed>2&&iteration%100==0)
-                Send(0xA0005001,"AI 正在准备字幕 · 暂停时仍会继续");
+                Send(0xA0005001,Ui.T("AI 正在准备字幕 · 暂停时仍会继续","Preparing subtitles · Processing continues while paused"));
         }
     }
     public void Dispose(){
@@ -762,9 +867,8 @@ sealed class Host:IDisposable {
         string files=string.Join(" ",args.Where(x=>File.Exists(x)).Select(x=>Quote(Path.GetFullPath(x))).ToArray());
         string ipc=handle==IntPtr.Zero?"":"/slave "+unchecked((int)handle.ToInt64())+" ";
         string settings=Path.ChangeExtension(Engine,".ini");
-        if(handle!=IntPtr.Zero&&File.Exists(settings)&&GetPrivateProfileInt("Settings","D3DFullScreen",0,settings)!=0&&
-           !WritePrivateProfileString("Settings","D3DFullScreen","0",settings))
-            Startup.Record("设置普通全屏",new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error()));
+        try{PlayerLocale.Prepare(settings,Ui.English,handle!=IntPtr.Zero);}
+        catch(Exception ex){Startup.Record("MPC-HC settings",ex);}
         return Process.Start(new ProcessStartInfo(Engine,"/new "+ipc+files){WorkingDirectory=Path.GetDirectoryName(Engine),UseShellExecute=false});
     }
     [STAThread] static void Main(string[] args){
@@ -797,8 +901,8 @@ sealed class Host:IDisposable {
                 catch(Exception e){Startup.Record("独立播放",e);}
             }
             string note=started&&Startup.Stage!="准备更新"&&Startup.Stage!="关闭字幕助手"?
-                "已启动播放器，字幕助手未能正常运行。":Startup.Stage+"失败。";
-            MessageBox.Show(note+"\n"+ex.Message+"\n\n诊断记录\n"+Startup.Log,"Kumo "+Release.Short(Assembly.GetExecutingAssembly().GetName().Version),MessageBoxButtons.OK,MessageBoxIcon.Warning);
+                Ui.T("已启动播放器，字幕助手未能正常运行。","The player started, but the subtitle assistant could not run."):Startup.Failure();
+            MessageBox.Show(note+"\n"+ex.Message+Ui.T("\n\n诊断记录\n","\n\nDiagnostic log\n")+Startup.Log,"Kumo "+Release.Short(Assembly.GetExecutingAssembly().GetName().Version),MessageBoxButtons.OK,MessageBoxIcon.Warning);
         }
     }
 }

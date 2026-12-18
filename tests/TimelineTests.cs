@@ -186,6 +186,55 @@ class Test {
         clock.Receive(0x50000007,"2.100");
         Check(line.Read(draft,clock,100,true)=="","precise end");
     }
+    static void ShortReplies(){
+        var clock=Playing();
+        var line=new CaptionLatch();
+        var saved=Snapshot.Parse("{\"done\":true,\"rows\":[[1.21,1.25,\"はい\"],[1.8,2.5,\"次の人\"]]}");
+        Check(saved.At(1.24)=="はい"&&saved.At(1.25)=="","raw lookup keeps the original end");
+        for(int ms=1120;ms<=1920;ms+=80){
+            clock.Time=ms/1000.0;
+            string expected=ms<1210?"":ms<1760?"はい":ms<1800?"":"次の人";
+            Check(line.Read(saved,clock,0,true)==expected,"40 ms reply between 80 ms ticks at "+ms);
+        }
+        Check(saved.At(1.28)=="","overlay never changes source times");
+        clock.Receive(0x50000008,"1.28");
+        Check(line.Read(saved,clock,0,true)=="","seek after short cue stays blank");
+        clock.Time=1.36;
+        Check(line.Read(saved,clock,0,true)=="","expired cue stays hidden on the next tick");
+        clock.Receive(0x50000008,"1.22");
+        Check(line.Read(saved,clock,0,true)=="はい","seek into short cue is valid");
+        clock.Time=1.40;
+        Check(line.Read(saved,clock,0,true)=="はい","short cue remains readable");
+        Check(line.Read(saved,clock,100,true)=="","offset change cannot restore an expired line");
+        clock.Time=1.48;
+        Check(line.Read(saved,clock,100,true)=="","new offset starts a new playback window");
+        line.Clear();
+        Check(line.Read(saved,clock,0,true)=="","job reset cannot resurrect a short cue");
+        var adjacent=Snapshot.Parse("{\"rows\":[[1.21,1.25,\"短\"],[1.31,2.1,\"下句\"]]}");
+        clock.Time=1.2;
+        Check(line.Read(new Snapshot(),clock,0,true)=="","blank before late snapshot");
+        clock.Time=1.28;
+        Check(line.Read(adjacent,clock,0,true)=="短","late arrival within playback window");
+        clock.Time=1.31;
+        Check(line.Read(adjacent,clock,0,true)=="下句","never cover a new line");
+        var nested=Snapshot.Parse("{\"rows\":[[1,1.55,\"主句\"],[1.21,1.25,\"答复\"]]}");
+        clock.Time=1.22;
+        Check(line.Read(nested,clock,0,true)=="答复","overlapping reply starts");
+        clock.Time=1.28;
+        Check(line.Read(nested,clock,0,true)=="主句","active cue beats short extension");
+        clock.Time=1.60;
+        Check(line.Read(nested,clock,0,true)=="","nested reply never returns after the active cue");
+        clock.Receive(0x50000008,"1.42");
+        Check(line.Read(nested,clock,0,true)=="主句","seek after a nested reply");
+        Check(saved.Replay(1.4,300)<0,"delayed first cue not yet replayable");
+        Check(Math.Abs(saved.Replay(1.95,300)-1.51)<.0001,"replay delayed cue at shifted time");
+        Check(Math.Abs(saved.Replay(1.6,-300)-1.5)<.0001,"replay advanced cue at shifted time");
+        Check(saved.Replay(.1,-1300)==0,"replay cannot seek before media");
+        var edge=Snapshot.Parse("{\"rows\":[[1.1,1.3,\"短句\"]]}");
+        Check(edge.Replay(1.2,100)==1.2,"shifted replay starts exactly at a millisecond boundary");
+        clock.Receive(0x50000008,"1.400");
+        Check(line.Read(edge,clock,100,true)=="","seek exactly to the shifted end");
+    }
     static void Main(){
         CultureInfo.CurrentCulture=new CultureInfo("de-DE");
         BackgroundPlayback();
@@ -194,6 +243,7 @@ class Test {
         ReviewAndPlayback();
         ReleaseAndRetry();
         StableCurrentLine();
+        ShortReplies();
         var perf=new System.Web.Script.Serialization.JavaScriptSerializer()
             .Deserialize<PerformanceData>("{\"asr_done\":3,\"asr_total\":12}");
         Check(perf.RecognitionProgress().Contains("3 / 12 段  ·  25%"),"progress by recognized slots");

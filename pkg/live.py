@@ -2,6 +2,7 @@
 import re,hashlib,json,math,os,sys,time,traceback
 from pathlib import Path
 import threading
+import unicodedata
 from functools import lru_cache
 from contextlib import ExitStack
 sys.path.insert(0,str(Path(__file__).resolve().parent))
@@ -12,9 +13,7 @@ from download import check,gpu_directory,gpu_ready,translation_cuda
 SPAN=18
 AHEAD=5
 RATE=16000
-RECALL='turn234'
-PREVIOUS_RECALL='silero2212'
-LEGACY_RECALL='silero229'
+RECALL='speech236'
 # Tuned from WhisperJAV's native profiles for 18 s streaming slots. Use
 # shorter padding, but avoid chopping continuous speech every 6 seconds.
 SILERO_MAIN=dict(threshold=.50,min_speech_duration_ms=120,max_speech_duration_s=12.0,
@@ -22,7 +21,7 @@ SILERO_MAIN=dict(threshold=.50,min_speech_duration_ms=120,max_speech_duration_s=
 SILERO_RETRY=dict(threshold=.38,min_speech_duration_ms=90,max_speech_duration_s=10.0,
                   min_silence_duration_ms=220,speech_pad_ms=160)
 
-def anime_windows(audio,offset,lo,hi):
+def anime_regions(audio,offset,lo,hi,recovery):
     """Use Silero's sample positions for a recognizer without reliable timestamp heads."""
     import onnxruntime
     onnxruntime.disable_telemetry_events()
@@ -31,21 +30,30 @@ def anime_windows(audio,offset,lo,hi):
     # replies crossing the cut must pass the duration test as one utterance.
     origin=round(offset*RATE)
     begin,finish=round(lo*RATE),round(hi*RATE)
-    context=10*512
+    # Half the maximum utterance plus one 32 ms frame on both sides.
+    context=80*512
     left=max(0,begin//512*512-context-origin)
     right=min(len(audio),(finish+511)//512*512+context-origin)
     if right-left<.09*RATE or abs(audio[left:right]).max()<=.0005:return
     opts=VadOptions(**{**SILERO_RETRY,'max_speech_duration_s':5.,'speech_pad_ms':0})
+    if recovery:
+        # Require a longer voiced core after noise suppression.
+        opts.min_speech_duration_ms=160
+        opts.min_silence_duration_ms=160
     regions=get_speech_timestamps(audio[left:right],opts)
-    pad=round(SILERO_RETRY['speech_pad_ms']*RATE/1000)
     for i,region in enumerate(regions):
         a=left+int(region['start'])
         b=min(right,left+int(region['end']))
         if b-a<.09*RATE or not begin<=origin+(a+b)/2<finish:continue
-        # Context may include a little silence, never the adjacent reply.
-        start=max(a-pad,left+int(regions[i-1]['end']) if i else left)
-        end=min(b+pad,left+int(regions[i+1]['start']) if i+1<len(regions) else right)
-        yield (lift_quiet_audio(audio[start:end]),max(lo,round(offset+a/RATE,3)),
+        first=left+int(regions[i-1]['end']) if i else left
+        last=left+int(regions[i+1]['start']) if i+1<len(regions) else right
+        yield a,b,first,last
+
+def anime_windows(audio,offset,lo,hi):
+    pad=round(SILERO_RETRY['speech_pad_ms']*RATE/1000)
+    for a,b,first,last in anime_regions(audio,offset,lo,hi,False):
+        clip=audio[max(first,a-pad):min(last,b+pad)]
+        yield (lift_quiet_audio(clip),max(lo,round(offset+a/RATE,3)),
                min(hi,round(offset+b/RATE,3)))
 
 def lift_quiet_audio(audio):
@@ -54,6 +62,154 @@ def lift_quiet_audio(audio):
         return audio*min(8,.035/peak)
     return audio
 
+def level_dialogue(audio):
+    """Lift soft replies even when a loud voice shares the decode window.
+
+    Measure short local peaks before Silero. Keep the gain of a loud block
+    at unity all the way to its edges, fade inside quieter blocks and never
+    boost digital silence. Only the ASR copy changes, never playback audio.
+    """
+    import numpy as np
+    width=RATE//2
+    if len(audio)<=width//4:return lift_quiet_audio(audio)
+    # A click or a door slam must not mute the gain for an entire reply.
+    # Inspect smaller regions only inside a much louder half-second block.
+    sub=np.arange(0,len(audio),width//4)
+    local=np.maximum.reduceat(np.abs(audio),sub)
+    starts=sub[::4]
+    peaks=np.maximum.reduceat(local,np.arange(0,len(local),4))
+    parent=np.repeat(peaks,4)[:len(local)]
+    masked=(parent>=.035)&(local>.00025)&(local<.008)&(16*local<parent)
+    weak=(peaks>.00025)&(peaks<.035)
+    if not (weak.any() or masked.any()):return audio
+    gains=np.ones(len(peaks),dtype='f')
+    gains[weak]=np.minimum(8.,.035/peaks[weak])
+    result=audio.copy()
+    for i in np.flatnonzero(masked):
+        block=result[sub[i]:sub[i]+width//4]
+        gain=min(8.,.035/local[i])
+        fade=min(len(block)//2,RATE//64)
+        block*=gain
+        if fade:
+            ramp=np.linspace(1/gain,1,fade,dtype='f')
+            block[:fade]*=ramp
+            block[-fade:]*=ramp[::-1]
+    for i in np.flatnonzero(weak):
+        block=result[starts[i]:starts[i]+width]
+        gain=gains[i]
+        fade=min(len(block)//2,RATE//16)
+        block*=gain
+        if fade and i and gains[i-1]<gain:
+            block[:fade]*=np.linspace(gains[i-1]/gain,1,fade,dtype='f')
+        if fade and i+1<len(gains) and gains[i+1]<gain:
+            block[-fade:]*=np.linspace(1,gains[i+1]/gain,fade,dtype='f')
+    return result
+
+def background_present(audio):
+    """Look for persistent background in 32 ms frames, ignoring DC offsets."""
+    import numpy as np
+    size=len(audio)//512
+    if size<7:return False
+    power=audio[:size*512].reshape(size,512).var(axis=1)
+    active=(power>5e-7).astype('i')
+    # A short noisy scene may occupy only a small part of an 18 s gap.
+    return bool(np.any(np.convolve(active,np.ones(min(size,10),'i'),mode='valid')>=7))
+
+def reduce_steady_hiss(x):
+    """Attenuate strong stationary broadband noise on the recognition copy.
+
+    Check 32 ms frames for a persistent high floor. Only apply the
+    existing noise filter to short, unconfirmed events in strong hiss.
+    """
+    import numpy as np
+    n=512
+    if len(x)<20*n:return x
+    win=np.hanning(n).astype('f')
+    blocks=x[:len(x)//n*n].reshape(-1,n)
+    spectrum=abs(np.fft.rfft(blocks*win,axis=1))**2
+    # Require both high-frequency stability and a persistently high
+    # broadband floor. Skip music, ordinary room tone, clicks and pauses.
+    low,high=np.quantile(spectrum[:,144:].mean(axis=1),[.15,.85])
+    floor,energy=np.quantile(spectrum.mean(axis=1),[.15,.85])
+    if low<.0005 or high>1.6*low or low<.28*energy or floor<.28*energy:return x
+    length=len(x)/RATE
+    before=list(anime_regions(x,0,0,length,False))
+    if not before:return x
+    # Suppression can preserve timings yet change words. Keep the raw
+    # waveform whenever there is a sustained or confident speech region.
+    for a,b,_,_ in before:
+        if b-a>=.32*RATE or voiced_seconds(a/RATE,b/RATE,x,0,.75)>=.128:return x
+    # Only suppress isolated marginal detections when an independent
+    # noise-reduced pass finds no voice. Never replace an accepted turn.
+    filtered=dialogue_copy(x)
+    if any(anime_regions(filtered,0,0,length,False)):return x
+    return filtered
+
+def dialogue_copy(x):
+    """Attenuate steady noise, isolated tones and rumble for a second VAD pass.
+
+    64 ms Hann frames with 75% overlap. Discard only transform padding, so
+    every sample has exactly the same clock as the unprocessed track.
+    """
+    import numpy as np
+    n=1024
+    hop=n//4
+    y=np.pad(x,(n,n))
+    win=np.hanning(n).astype('f')
+    frames=np.lib.stride_tricks.sliding_window_view(y,n)[::hop]
+    bins=np.fft.rfft(frames*win,axis=1)
+    magnitude=abs(bins)
+    # Background floor and tonal residuals, retain broadband speech edges.
+    floor=np.partition(magnitude,len(magnitude)//5,axis=0)[len(magnitude)//5]
+    mask=np.clip(1-1.3*floor/np.maximum(magnitude,1e-7),.15,1.)
+    padded=np.pad(magnitude,((0,0),(6,6)),mode='edge')
+    local=np.lib.stride_tricks.sliding_window_view(padded,13,axis=1)
+    level=np.maximum(local[:,:,:4].mean(axis=2),local[:,:,-4:].mean(axis=2))
+    mask[:,:65]*=np.clip(3*level[:,:65]/np.maximum(magnitude[:,:65],1e-7),.05,1)
+    mask[:,:10]*=.10
+    band=np.fft.irfft(bins*mask,n=n,axis=1).astype('f')*win
+    out=np.zeros(len(y),'f')
+    for i in range(4):
+        values=band[:,i*hop:(i+1)*hop].reshape(-1)
+        out[i*hop:i*hop+len(values)]+=values
+    return level_dialogue(out[n:-n]*(2./3.))
+
+def unreliable_anime(segments):
+    return any(s.no_speech_prob>.42 or s.avg_logprob<-.85
+               or getattr(s,'compression_ratio',0)>=2.4 for s in segments)
+
+def anime_retries(audio,offset,lo,hi,rows):
+    """Only re-decode supported, uncovered speech. Do not cross another turn."""
+    if len(audio)<.24*RATE:return
+    # Clip to confirmed dialogue within this slot. At a slot boundary,
+    # measure speech on the full utterance. Only trim the display times.
+    cursor=lo
+    gaps=[]
+    for start,end,_ in [*rows,(hi,hi,'')]:
+        left=offset if cursor==lo else cursor
+        right=offset+len(audio)/RATE if start==hi else start
+        first=max(0,round((left-offset)*RATE))
+        last=min(len(audio),round((right-offset)*RATE))
+        if start>cursor and last-first>=.24*RATE and background_present(audio[first:last]):
+            gaps.append((first,last))
+        cursor=max(cursor,end)
+    if not gaps:return
+    enhanced=dialogue_copy(audio)
+    for a,b,first,last in anime_regions(enhanced,offset,lo,hi,True):
+        for start,end in gaps:
+            # A sustained voice crossing an accepted cue is not a new turn.
+            if a<start-.04*RATE or b>end+.04*RATE:continue
+            left,right=max(start,a),min(end,b)
+            if right-left<.16*RATE:continue
+            if voiced_seconds(offset+left/RATE,offset+right/RATE,enhanced,offset,.50)<.128:continue
+            # Include soft consonants before a late onset. Leave neighbouring
+            # replies, including other newly detected ones, out of the clip.
+            clip=enhanced[max(first,start,left-round(.36*RATE)):min(last,end,right+round(.24*RATE))]
+            x=max(lo,round(offset+left/RATE,3))
+            y=min(hi,round(offset+right/RATE,3))
+            if x<y:yield clip,x,y
+            break
+
 def speech_gaps(audio,offset,lo,hi,rows):
     """Find VAD-positive intervals not covered by timed dialogue."""
     if len(audio)<RATE*.18 or abs(audio).max()<=.0005:
@@ -61,9 +217,9 @@ def speech_gaps(audio,offset,lo,hi,rows):
     gaps=[]
     cursor=lo
     for start,end,_ in rows:
-        if start-cursor>=.20:gaps.append((cursor,start-.04))
-        cursor=max(cursor,end+.04)
-    if hi-cursor>=.20:gaps.append((cursor,hi))
+        if start-cursor>=.096:gaps.append((cursor,start))
+        cursor=max(cursor,end)
+    if hi-cursor>=.096:gaps.append((cursor,hi))
     if not gaps:return []
     import onnxruntime
     onnxruntime.disable_telemetry_events()
@@ -75,8 +231,15 @@ def speech_gaps(audio,offset,lo,hi,rows):
     hits=[]
     for region in regions:
         for left,right in gaps:
-            start=max(left,offset+region['start']/RATE)
-            end=min(right,offset+region['end']/RATE)
+            start=offset+region['start']/RATE
+            end=offset+region['end']/RATE
+            # A discrete 3-frame response can fit between two fast turns.
+            # For continuous speech still trim alignment spill on each side.
+            if start<left or end>right:
+                if right-left<.24:continue
+                if left>lo:left+=.04
+                if right<hi:right-=.04
+                start,end=max(left,start),min(right,end)
             if end-start>=.096-1e-6:
                 a=max(0,round((max(left,start-pad)-offset)*RATE))
                 b=min(len(audio),round((min(right,end+pad)-offset)*RATE))
@@ -123,6 +286,24 @@ def retry_rows(segments,window,audio,offset,lo,hi,lang):
         for row in phrases(confident,origin,start,end,audio[left:right],lang):
             if shorten_loop(row[2])==row[2]:yield row
 
+def retry_fragment(row,items,audio,offset):
+    """Reject a re-aligned prefix or suffix from a covered neighbouring cue.
+
+    Check only partial matches packed against its edge. A separate spoken
+    repetition with its own voice evidence remains a distinct timed answer.
+    """
+    a,b,text=row
+    key=canonical(text)
+    if not key or b-a>.45:return False
+    for start,end,other in items:
+        if not (0<=start-b<=.085 or 0<=a-end<=.085):continue
+        adjacent=canonical(other)
+        if len(key)>=len(adjacent):continue
+        if ((0<=start-b<=.085 and adjacent.startswith(key)) or
+                (0<=a-end<=.085 and adjacent.endswith(key))):
+            return voiced_seconds(a,b,audio,offset,SILERO_RETRY['threshold'])<.096
+    return False
+
 def schedule(seconds,count,full,ahead=AHEAD):
     current=min(count-1,max(0,int(seconds//SPAN)))
     yield from range(current,count if full else min(count,current+ahead+1))
@@ -157,7 +338,82 @@ def playback(clock,fallback):
 def position(clock,fallback):
     return playback(clock,fallback)[0]
 
-def read_slot(media, track, slot, total):
+def focus_dialogue(mix,channels):
+    """Recover a clearer voice locally, retaining the timed mix for other turns."""
+    import numpy as np
+    if not len(channels) or len(mix)<4096:return mix
+    size=len(mix)//512
+    def powers(x):
+        return x[:size*512].reshape(-1,512).var(axis=1)
+    base=powers(mix)
+    original=mix
+    # Rank channels by the local background floor, relative to their peaks.
+    # Don't prefer a silent channel over audible dialogue, or erase an
+    # off-centre speaker by using the centre channel for an entire scene.
+    selected=[]
+    for signal in channels:
+        power=powers(signal)
+        if power.max()<1.e-7:continue
+        # Avoid another VAD pass on dual-mono and similar, clean channels.
+        cancellation=(base<.01*power)&(power>1.e-6)
+        if not ((base>16*power).sum()>=4 or cancellation.sum()>=4):continue
+        voice=level_dialogue(signal)
+        for a,b,_,_ in anime_regions(voice,0,0,len(mix)/RATE,True):
+            start=a//512
+            end=min(size,(b+511)//512)
+            if end-start<5:continue
+            lo=max(0,start-16);hi=min(size,end+16)
+            def contrast(p):
+                floor=np.quantile(p[lo:hi],.20)
+                return np.quantile(p[start:end],.8)/max(floor,1e-8)
+            score=contrast(power)
+            cancelled=2*cancellation[start:end].sum()>=end-start
+            if not cancelled and (score<16 or score<5*contrast(base)):continue
+            if voiced_seconds(a/RATE,b/RATE,voice,0,.60)<.128:continue
+            selected.append((score,a,b,signal))
+    if not selected:return mix
+    # Avoid replacing another speaker. Retain the normal mix around every
+    # existing turn, including its consonants, even on a dual-language track.
+    occupied=[(max(0,x-2560),min(len(mix),y+2560))
+              for x,y,_,_ in anime_regions(level_dialogue(mix),0,0,len(mix)/RATE,False)]
+    # Deduplicate voice cores before adding padding. In a quick exchange
+    # the padding of one speaker can otherwise hide the second speaker.
+    accepted=[]
+    for _,a,b,signal in sorted(selected,key=lambda item:-item[0]):
+        if any(a<y and b>x for x,y in occupied):continue
+        if any(a<y and b>x for x,y,_ in accepted):continue
+        accepted.append((a,b,signal))
+    for a,b,signal in accepted:
+        # Leave existing neighbours intact. Use a little room tone from
+        # the same channel so Silero does not hear an abrupt noise change.
+        left=max(0,a-5120);right=min(len(mix),b+5120)
+        for x,y in occupied:
+            if y<=a:left=max(left,y)
+            if x>=b:right=min(right,x)
+        for x,y,_ in accepted:
+            if y<=a:left=max(left,(a+y)//2)
+            if x>=b:right=min(right,(b+x)//2)
+        if mix is original:mix=mix.copy()
+        fade=min(512,(right-left)//2)
+        ramp=np.linspace(0,1,fade,dtype='f')
+        for sl,w in ((slice(left,left+fade),ramp),(slice(right-fade,right),ramp[::-1])):
+            mix[sl]=mix[sl]*(1-w)+signal[sl]*w
+        mix[left+fade:right-fade]=signal[left+fade:right-fade]
+    return mix
+
+def dialogue_channels(media,track):
+    """Keep the original decoder for mono and unknown multichannel layouts."""
+    streams=getattr(getattr(media,'streams',None),'audio',None)
+    layout=getattr(streams[track],'layout',None) if streams else None
+    if layout is not None:
+        names=[channel.name for channel in layout.channels]
+        if len(names)==2 and names in (['FL','FR'],['NONE','NONE']):
+            return 'stereo',(0,1)
+        if len(names)>2 and 'FC' in names and 'FL' in names and 'FR' in names:
+            return layout.name,(names.index('FC'),)
+    return None
+
+def read_slot(media, track, slot, total, *, focus=None):
     """Decode only the requested interval with speech context on both sides."""
     import av
     import numpy as np
@@ -174,21 +430,38 @@ def read_slot(media, track, slot, total):
     except av.FFmpegError:
         media.seek(int(seek/float(audio.time_base)), stream=audio, backward=True)
     converter = av.AudioResampler(format='flt', layout='mono', rate=RATE)
-    def samples():
-        for frame in media.decode(audio):
-            yield from converter.resample(frame)
-        yield from converter.resample(None)
-    cursor = round((seek-origin-start)*RATE)
-    for frame in samples():
-        if frame.pts is not None:
-            cursor = round((frame.time-origin-start)*RATE)
-        if cursor >= len(result):
-            break
-        data = frame.to_ndarray().reshape(-1)
-        a, b = max(0, cursor), min(len(result),cursor+len(data))
-        if b > a:
-            result[a:b] = data[a-cursor:b-cursor]
-        cursor += len(data)
+    # Both resamplers see the same input frames, including the delayed
+    # output at EOF. A missing channel layout cannot disable the mono path.
+    side=None
+    if focus:
+        try:
+            # Packed samples avoid the PyAV 16 planar 7.1 conversion crash.
+            side=av.AudioResampler(format='flt',layout=focus[0],rate=RATE)
+            channels=np.zeros((len(focus[1]),len(result)),dtype='f')
+        except (ValueError,av.FFmpegError):side=None
+    def place(frames,dest,cursor,indices=None):
+        for frame in frames:
+            if frame.pts is not None:
+                cursor=round((frame.time-origin-start)*RATE)
+            if cursor>=len(result):break
+            a,b=max(0,cursor),min(len(result),cursor+frame.samples)
+            if b>a:
+                data=frame.to_ndarray()
+                if indices is None:dest[a:b]=data.reshape(-1)[a-cursor:b-cursor]
+                else:
+                    data=data.reshape(-1,len(frame.layout.channels)).T
+                    for row,index in zip(dest,indices):
+                        row[a:b]=data[index,a-cursor:b-cursor]
+            cursor+=frame.samples
+        return cursor
+    cursor=other=round((seek-origin-start)*RATE)
+    from itertools import chain
+    for frame in chain(media.decode(audio),(None,)):
+        cursor=place(converter.resample(frame),result,cursor)
+        if side is not None:
+            try:other=place(side.resample(frame),channels,other,focus[1])
+            except (ValueError,IndexError,av.FFmpegError):side=None
+        if cursor>=len(result) and (side is None or other>=len(result)):break
     def boundary(t):
         # Search the same absolute sample window from either adjacent slot.
         if t == 0 or t == total:
@@ -199,7 +472,11 @@ def read_slot(media, track, slot, total):
         quiet = np.flatnonzero(rms <= max(.000002, float(rms.min())*1.4))
         best = min(quiet, key=lambda x:abs(int(x)-9.5))
         return round(t+(int(best)-9.5)*.1,3)
-    return result, start, boundary(lo), boundary(hi)
+    # Slot ownership must be identical on each side of a cut even if
+    # the two independently enhanced windows have different noise floors.
+    lo,hi=boundary(lo),boundary(hi)
+    if focus:return result,start,lo,hi,channels if side is not None else ()
+    return result,start,lo,hi
 
 
 def seek_split(audio,offset,lo,hi,seek):
@@ -635,8 +912,12 @@ def fix_pattern_repeats(text: str, thresh: int = 10, max_len: int = 20) -> str:
 
 # Kumo stream adapters. A short reply is a cue, even when it is too
 # small for a file-based subtitle regrouping pass.
-JA_REPLIES=frozenset(('うん','はい','いいえ','ううん','あ','え','ええ','ん','あっ','えっ','いや','そう','おやすみ','おやすみなさい'))
-JA_PHANTOMS=frozenset(('(音楽)','(拍手)','[音楽]','(笑)','字幕由Amara.org社区提供'))
+JA_REPLIES=frozenset(('うん','はい','いいえ','ううん','あ','え','ええ','ん','あっ','えっ','いや','そう','おやすみ','おやすみなさい',
+                     'はーい','はぁい','はあい','おーい','いーえ','こっちー',
+                     'こっち','こっちは','こっちこっち','じゃ','じゃあ','じゃぁ','いえ','いえいえ',
+                     'すっごい','すっごく','すご','めっちゃ','めちゃくちゃ','いち','ろく','じゅう',
+                     'こい','いこ','くれ','ここ','いい','もういい','いいよ','ちがう','ちょい'))
+JA_MARKER=re.compile(r'(?:[(\[【♪]\s*(?:音楽|拍手|笑|BGM)\s*[)\]】♪]|字幕由Amara[.]org社区提供)',re.I)
 
 def japanese_break(left,right,gap):
     if left.endswith(('。','？','！','…','．','.','?','!','」','』')):return True
@@ -653,8 +934,11 @@ def japanese_break(left,right,gap):
 def japanese_clean(text):
     text=' '.join(text.split())
     key=''.join(ch for ch in text if ch not in PUNCTUATION_CHARS)
-    if not key or text in JA_PHANTOMS:return ''
+    if not key or JA_MARKER.fullmatch(unicodedata.normalize('NFKC',text)):return ''
     if key in JA_REPLIES:return text
+    if '〜' in text or '～' in text:
+        elongated=text.replace('〜','ー').replace('～','ー')
+        if ''.join(c for c in elongated if c not in PUNCTUATION_CHARS) in JA_REPLIES:return text
     if _is_japanese_sound_line(text):return ''
     text=shorten_loop(text)
     # Apply the assembly cleaner's phrase, sentence and character stages
@@ -770,6 +1054,15 @@ def filter_outros(rows,audio,offset,confirm=None):
             kept.append(rows[i])
             i+=1
     return kept
+
+def merge_anime_retries(primary,extra):
+    if not extra:return primary
+    # A split sign-off can surface only when separate retries are joined.
+    # Reject its new fragments without deleting any confirmed first pass.
+    combined=sorted(primary+extra,key=lambda r:r[0])
+    allowed={tuple(row) for row in filter_outros(combined,None,0,lambda a,b:False)}
+    confirmed={tuple(row) for row in primary}
+    return [row for row in combined if tuple(row) in allowed or tuple(row) in confirmed]
 
 def clean_rows(rows,lang,audio,offset,*,filtered=False):
     if not filtered:rows=filter_outros(rows,audio,offset)
@@ -973,21 +1266,14 @@ def valid_bounds(n,limits,total):
     return (abs(lo-n*SPAN)<=(.951 if n else .001) and
             abs(hi-end)<=(.951 if end!=total else .001))
 
-def needs_recheck(rows):
-    # Legacy ASR may already have verified another, unrelated sign-off.
-    # Reuse normal dialogue and silence, including separately timed replies.
-    return (any(pure_loop(row[2]) or _outro_tail(row[2]) for row in rows)
-            or len(filter_outros(rows,None,0,lambda a,b:False))!=len(rows))
-
 def speech_record(path,total=None):
     try:
         data=json.loads(path.read_text('utf-8'))
-        if not isinstance(data,list) or len(data)!=6 or data[5] not in (RECALL,PREVIOUS_RECALL,LEGACY_RECALL):return None
+        if not isinstance(data,list) or len(data)!=6 or data[5]!=RECALL:return None
         rows,before,after,lang,limits,_=data
         if not isinstance(before,str) or not isinstance(after,str):return None
         if not valid_slot(rows,limits,lang,3):return None
         if total and not valid_bounds(int(path.stem),limits,total):return None
-        if data[5]!=RECALL and needs_recheck(rows):return None
         return data
     except (OSError,ValueError,OverflowError):return None
 
@@ -1051,14 +1337,17 @@ def saved_rows(file):
     except (OSError,ValueError):return []
     return rows
 
-def ranges(cache,total):
+def ranges(cache,total,extra=()):
     result=[]
-    for n in sorted(cache):
+    intervals=list(extra)
+    for n in cache:
         a,b=n*SPAN,min(total,(n+1)*SPAN)
         if total-b<2:b=total
         # Use the actual pause boundaries wherever known, not nominal slots.
         if 'limits' in cache[n]:a,b=cache[n]['limits']
-        if result and a<=result[-1][1]+.002:result[-1][1]=b
+        intervals.append((a,b))
+    for a,b in sorted(intervals):
+        if result and a<=result[-1][1]+.002:result[-1][1]=max(b,result[-1][1])
         else:result.append([a,b])
     return result
 
@@ -1524,8 +1813,9 @@ def play(video,track,status,source,base,mode,target='zh',performance='fast',devi
     terms=glossary.read_text('utf-8-sig')[:400] if glossary.exists() else ''
     speech_tag=f'{video}|{stat.st_size}|{stat.st_mtime_ns}|{track}|{source}|{mode}'
     source_key=hashlib.sha256(speech_tag.encode()).hexdigest()[:16]
-    # Refresh only affected Chinese translations. Keep speech records, other
-    # target languages and earlier exported files intact.
+    # A plausible but incomplete transcript can hide a missing reply. Bind
+    # translated slots and SRT names to the recognizer generation too. Older
+    # SRT exports (including manual edits) stay untouched.
     revision='hy3-2212' if source in ('ja','auto') and target in ('zh','zh-Hant') else 'hy3-229'
     if mt=='sakura':revision='sakura-2212'
     if target=='original':revision=RECALL
@@ -1539,7 +1829,7 @@ def play(video,track,status,source,base,mode,target='zh',performance='fast',devi
     # Independent renders include neighbouring source lines. Keep the
     # reservation short and checkpoint each group separately after a seek.
     if review in ('semantic','prefer'):proofs.size=4
-    tag=f'{speech_tag}|{revision}|{terms}'
+    tag=f'{speech_tag}|{RECALL}|{revision}|{terms}'
     key=hashlib.sha256((tag if target=='zh' else tag+'|'+target).encode()).hexdigest()[:16]
     suffix=target if target in TARGETS else 'lang-'+hashlib.sha256(target.encode()).hexdigest()[:8]
     dest=base/'Subtitles'/f'{video.stem[:40]}.{key}.{suffix}.srt'
@@ -1581,13 +1871,6 @@ def play(video,track,status,source,base,mode,target='zh',performance='fast',devi
             else:perf.assist_note='等待全层 GPU 翻译就绪'
         if target=='original':perf.translation_device='仅原文'
         saved=saved_rows(dest)
-        if target=='original' and not saved:
-            for revision in (PREVIOUS_RECALL,LEGACY_RECALL):
-                legacy=dest.with_name(f'{video.stem[:40]}.{source_key}.{revision}.original.srt')
-                previous=saved_rows(legacy)
-                if previous and not needs_recheck(previous):
-                    dest,saved=legacy,previous
-                    break
         if saved:
             if perf.assist_mode:perf.assist_note='字幕已缓存，无需辅助'
             perf.device="读取本地字幕"
@@ -1634,7 +1917,6 @@ def play(video,track,status,source,base,mode,target='zh',performance='fast',devi
         tails={}
         initial_epoch=state[3]
         focus_epoch=None
-        focus_time=0.
         @lru_cache(maxsize=8192)
         def display(src,text,lang,previous):
             return chinese_display(src,text,lang,target,terms,previous)
@@ -1652,8 +1934,15 @@ def play(video,track,status,source,base,mode,target='zh',performance='fast',devi
                     prior=(i,lang,b,raw)
         def publish(msg,done=False):
             visible={**cache,**tails,**partial}
+            # Seeking back within a partly translated slot can yield two
+            # disjoint playable spans. Keep the ready suffix visible without
+            # declaring the untranslated middle buffered.
+            extra=[]
+            for n in partial.keys() & tails.keys():
+                visible[n]={**partial[n],'rows':partial[n]['rows']+tails[n]['rows']}
+                extra.append(tuple(tails[n]['limits']))
             perf.completed=sum(max(0,r[1]-r[0]) for r in ranges(cache,total))
-            playable=ranges(visible,total)
+            playable=ranges(visible,total,extra)
             write_state(status,msg,progress=round(len(cache)*100/count),done=done,
                         parallel=parallel,ahead=math.ceil(total) if state[1] else ahead*SPAN,rows=[[a,b,zh] for a,b,raw,zh in rendered(visible)],ranges=playable,
                         **proofs.fields(cache,playable,total),
@@ -1802,7 +2091,13 @@ def play(video,track,status,source,base,mode,target='zh',performance='fast',devi
             # the short PCM window is private. Native ASR is outside the lock.
             with decoder:
                 check_seek(slot,started)
-                audio,offset,lo,hi=read_slot(media,track,slot,total)
+                plan=dialogue_channels(media,track) if mode=='anime' else None
+                if plan:
+                    audio,offset,lo,hi,channels=read_slot(media,track,slot,total,focus=plan)
+                else:
+                    audio,offset,lo,hi=read_slot(media,track,slot,total)
+            if plan:audio=focus_dialogue(audio,channels)
+            if mode=='anime':audio=reduce_steady_hiss(audio)
             seek=started[0]
             boundaries[slot]=(lo,hi)
             focus=landing(seek,count,boundaries)
@@ -1821,7 +2116,7 @@ def play(video,track,status,source,base,mode,target='zh',performance='fast',devi
             if mode=='anime' and pump is not None and split is None and lo+5<=seek<hi:
                 # Music or room tone can mask every acoustic pause. Reuse
                 # one Silero pass for both sides of the last dialogue gap.
-                spans=list(anime_windows(lift_quiet_audio(audio),offset,lo,hi))
+                spans=list(anime_windows(level_dialogue(audio),offset,lo,hi))
                 for (_,_,end),(_,start,_) in zip(spans,spans[1:]):
                     if end>seek:break
                     if start>end:split=min(seek,round((end+start)/2,3))
@@ -1840,7 +2135,7 @@ def play(video,track,status,source,base,mode,target='zh',performance='fast',devi
             return result
 
         def recognize_window(audio,offset,lo,hi,previous,slot,started,spans):
-            audio=lift_quiet_audio(audio)
+            audio=level_dialogue(audio)
             items=[];before=after='';lang=None
             # VAD can confirm speech, but not the words. Double-check only
             # plausible outro formulas using the isolated audio without the
@@ -1872,6 +2167,20 @@ def play(video,track,status,source,base,mode,target='zh',performance='fast',devi
                         continue
                     if text:items.append([a,b,text])
                 items=filter_outros(items,audio,offset,confirm_outro)
+                items=[r for r in items if japanese_clean(r[2])]
+                # Run on the same local model with no prior-text prompt.
+                # Never replace a confirmed cue or promote a new sign-off.
+                recovered=[]
+                for clip,a,b in anime_retries(audio,offset,lo,hi,items):
+                    check_seek(slot,started)
+                    segments,_=infer(clip,opts,None,lang)
+                    text=''.join(s.text for s in segments).strip()
+                    if (not text or not segments or is_outro(text) or _outro_tail(text)
+                            or pure_loop(text) or shorten_loop(text)!=text
+                            or unreliable_anime(segments)):
+                        continue
+                    if japanese_clean(text):recovered.append([a,b,text])
+                items=merge_anime_retries(items,recovered)
                 items=clean_rows(items,lang,audio,offset,filtered=True)
                 return items,before,after,lang if items else None,(lo,hi)
             retry_spans=[]
@@ -1897,6 +2206,10 @@ def play(video,track,status,source,base,mode,target='zh',performance='fast',devi
             # Reject unsupported stock lines before finding gaps, so a
             # hallucination cannot occupy a real reply's time interval.
             items=filter_outros(items,audio,offset,confirm_outro)
+            # A sound marker removed at export must not occupy the interval
+            # while looking for missing speech. Defer particle merging until
+            # the replies have been restored in chronological order.
+            if lang=='ja':items=[r for r in items if japanese_clean(r[2])]
             gaps=speech_gaps(audio,offset,lo,hi,items)
             opts=dict(beam_size=4,word_timestamps=True,vad_filter=False,temperature=0,
                       condition_on_previous_text=False,hallucination_silence_threshold=1.0,
@@ -1912,6 +2225,7 @@ def play(video,track,status,source,base,mode,target='zh',performance='fast',devi
                 segments,info=infer(clip,opts,None,lang or previous)
                 extra=list(retry_rows(segments,window,audio,offset,lo,hi,lang or info.language))
                 extra=filter_outros(extra,audio,offset,confirm_outro)
+                extra=[r for r in extra if not retry_fragment(r,items,audio,offset)]
                 if extra:
                     lang=lang or info.language
                     items.extend(extra)
@@ -2091,7 +2405,7 @@ def play(video,track,status,source,base,mode,target='zh',performance='fast',devi
         while True:
             state,paused,goal=playback(clock,state)
             if focus_epoch!=state[3]:
-                focus_epoch,focus_time=state[3],state[0]
+                focus_epoch=state[3]
                 proofs.running=False
             complete=len(cache)==count
             if complete and not proofs.pending:
@@ -2178,7 +2492,12 @@ def play(video,track,status,source,base,mode,target='zh',performance='fast',devi
                 known.add(slot)
                 perf.asr_done=len(known)
             items,before,after,lang,(lo,hi)=data[:5]
-            if cancelled():continue
+            # A cold model can spend several seconds in ASR. Prefer the
+            # current line, not the clock position before that call. If
+            # playback crossed a slot its transcript is already on disk.
+            latest=position(clock,state)
+            if latest[3]!=state[3]:continue
+            state=latest
             preview=len(data)==5 and pump is not None
             if not preview:boundaries[slot]=(lo,hi)
             focus=landing(state[0],count,boundaries)
@@ -2201,7 +2520,7 @@ def play(video,track,status,source,base,mode,target='zh',performance='fast',devi
                 needs_translation=target not in ('original',lang) and not (lang=='zh' and target=='zh-Hant')
                 if target!='original':translator_for(needs_translation)
                 try:
-                    now=focus_time if lo<=focus_time<hi else state[0]
+                    now=state[0]
                     active=needs_translation and lo<=now<(first if tail else hi) and slot==focus
                     pivot=next((i for i,x in enumerate(items) if x[1]>now),len(items)) if active else 0
                     urgent=pivot>0 or preview or (focus_epoch!=initial_epoch and active)

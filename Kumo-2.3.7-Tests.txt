@@ -1,0 +1,82 @@
+﻿Kumo 2.3.7  •  Windows x64  •  简体中文 / English
+GitHub 发布前测试记录。应用内更新使用独立渠道。
+
+双击托盘图标，在字幕面板右上角 Language 选择 English (UI) 或简体中文 (UI)。
+托盘右键菜单也有 Language / 界面语言。面板和托盘即时切换。下次通过 Kumo 启动时，MPC-HC 会读取新设置。
+安装向导可选语言。没有保存过语言偏好时，字幕助手在中文 Windows 上使用简体中文，其他系统使用英文。
+切换界面不更改原声、目标语言、模型、翻译风格、设备或已保存字幕。英文界面也可以继续看中文字幕。
+Windows 的系统按钮、系统错误和第三方消息可能沿用其他语言。
+
+实测范围
+• 在 Linux 上用 Mono 编译，Wine 10 + Wine Mono + Xvfb 运行界面测试。未使用原生 Windows、实体 NVIDIA 显卡或用户视频。
+• 界面语言及语言代码 219 项，进度与运行状态 201 项，MPC-HC 配置 64 组和文件缺失场景。
+• 运行 316 个 Python 测试、315 项时钟和缓冲检查，另测模型、缓存、签名及 9 个起始版本的更新逻辑。
+• Wine 下分别通过中文和英文升级窗口从 2.3.6 更新到 2.3.7，核对九个文件和更新完成提示。没有访问线上更新服务器。
+• 中英文来回切换三次启动。保留日语识别、简体中文字幕、Anime Whisper、SakuraLLM、忠实翻译、语义审校、质量优先和设备偏好。
+• MPC-HC 自绘菜单的文本无法用 GetMenuString 直接读取。实际逐次打开 MPC-HC 的文件对话框，标题依次为「打开」「Open」「打开」。
+• 另用 WinForms 测试调用实际托盘菜单项，三轮往返切换并验证勾选、菜单文案、面板和字幕目标语言。未测试 Windows 任务栏鼠标交互。
+• NSIS 双语安装包编译通过。7-Zip 解包后逐一对比 4523 个应用文件和默认 INI，全部相同。用解包得到的应用及空白数据目录启动，验证默认英文和切换中文。
+• 当前 Wine 的 32 位兼容层无法启动 NSIS 安装向导和 32 位系统命令。未验证实际向导、卸载、快捷方式创建和 VC++ 安装。
+• 升级包内的更新数据已通过 Kumo 的签名校验。两个外层 EXE 未做 Windows Authenticode 签名。
+• 与 2.3.6 对比，语音和翻译工作进程、下载器、语言列表、模型校验文件逐字节相同。本次未重新评估识别准确度、翻译质量或 GPU 性能。
+
+English
+Use Language in the top-right corner of the subtitle panel, or the Language / 界面语言 tray submenu. The panel and tray change immediately. Reopen Kumo for the MPC-HC menus. If there is no saved preference, the assistant uses Simplified Chinese on Chinese Windows and English elsewhere. System dialogs and external diagnostics can follow their own locales.
+Pre-release test record for the GitHub download. The in-app update feed is managed separately. Tests used Linux, Mono and Wine 10, not native Windows. Both Chinese and English upgrade dialogs were exercised from 2.3.6. The native player Open dialog followed both UI languages. A separate tray test invoked the actual menu actions through WinForms. It did not test clicking the Windows taskbar.
+The bilingual NSIS package was built and extracted. All 4,523 application files and the initial player profile matched. First launch from the extracted files passed with a fresh data directory. Wine failed to start 32-bit executables, including the setup wizard. The installation wizard, shortcuts, runtime installation and uninstaller were not tested end to end.
+The update payload passed signature verification. The EXE wrappers are not Authenticode signed. No new speech accuracy or GPU performance claims are made.
+
+Selected test output
+PASS all 16 Chinese translation preferences, review modes, language restrictions, old settings preserved
+PASS all six model pairs, 90 language combinations, old settings, independent model readiness and transcript-only mode
+PASS GPU assistance preferences, translation-first installation, ASR crash fallback and all OMP profiles
+PASS GPU ASR crash identity independent of target, translator and review profile
+PASS one-time whole-file preference migration, device routing and ASR crash recovery
+PASS incomplete ASR component, shared and private GPU runtime detection
+PASS cache size, age, manual purge, SRT, model and unrelated file preservation
+PASS interface preference and language codes: 219 checks
+PASS 201 status, language, device, progress and diagnostic checks
+PASS 64 MPC-HC locale, encoding, fullscreen and no-op profiles plus missing-file check
+PASS 315 clock, overlay and buffer checks
+Ran 316 tests in 15.771s
+OK
+PASS verified signature, embedded payload, version 2.3.7.0 and notes
+PASS upgrade from 2.1.0.0 to 2.3.7, all 9 files, preservation, tamper, invalid destination, retry and version checks
+PASS upgrade from 2.2.13.0 to 2.3.7, all 9 files, preservation, tamper, invalid destination, retry and version checks
+PASS upgrade from 2.3.0.0 to 2.3.7, all 9 files, preservation, tamper, invalid destination, retry and version checks
+PASS upgrade from 2.3.1.0 to 2.3.7, all 9 files, preservation, tamper, invalid destination, retry and version checks
+PASS upgrade from 2.3.2.0 to 2.3.7, all 9 files, preservation, tamper, invalid destination, retry and version checks
+PASS upgrade from 2.3.3.0 to 2.3.7, all 9 files, preservation, tamper, invalid destination, retry and version checks
+PASS upgrade from 2.3.4.0 to 2.3.7, all 9 files, preservation, tamper, invalid destination, retry and version checks
+PASS upgrade from 2.3.5.0 to 2.3.7, all 9 files, preservation, tamper, invalid destination, retry and version checks
+PASS upgrade from 2.3.6.0 to 2.3.7, all 9 files, preservation, tamper, invalid destination, retry and version checks
+
+Upgrade and language switch
+PASS standalone 2.3.6 to 2.3.7 upgrade, 9 files
+MPC-HC zh ['InterfaceLanguage=2052'] (no native menu text)
+MPC-HC dialog zh 打开
+MPC-HC en ['InterfaceLanguage=0'] (no native menu text)
+MPC-HC dialog en Open
+MPC-HC zh ['InterfaceLanguage=2052'] (no native menu text)
+MPC-HC dialog zh 打开
+PASS Chinese/English live keyboard switch, Storage, MPC-HC restart and subtitle preferences
+
+English update and draft preservation
+PASS English 2.3.6 upgrade confirmation, signed notes selection, all 9 files, completion and buttons
+PASS en-US default for unconfigured UI and independent Chinese target
+PASS uncommitted subtitle name survives two switches
+
+Tray actions
+PASS 3 tray language round trips, bilingual menu, checks, panel, speech and target
+PASS intentional subtitle target change and restore through localized tray
+
+Fresh launch from extracted application files
+MPC-HC dialog en Open
+PASS first launch from extracted full installer, English UI, MPC-HC Open, Simplified Chinese target
+Panel (382, 29, 898, 770)
+PASS selected Chinese on fresh profile
+
+SHA-256
+b714d0c4f7cf20697b08ff0f31514c46313baeb9a5676027c004bde154979dfd  Kumo-2.3.7-Upgrade.exe
+527eed212db4f481ddd0ff8378a3710f77b9e161cae6b652672728dd721d7708  Kumo-2.3.7-Setup-x64.exe
+e7b4e8def595533d11201e81999a8cec66bb70438b54a59b4bdbe3c614abab2d  Kumo.exe

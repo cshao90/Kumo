@@ -62,14 +62,15 @@ class AudioEvidence(unittest.TestCase):
             self.assertFalse(live.pure_loop(text))
         self.assertTrue(live.pure_loop('あ'*7))
 
-    def test_check_only_suspect_legacy_records(self):
+    def test_old_audio_generation_cannot_mask_missing_lines(self):
         with tempfile.TemporaryDirectory() as d:
             file=Path(d)/'0.asr'
             def read(rows,version='silero229'):
                 file.write_text(json.dumps([rows,'','','ja',[0,4],version]))
                 return live.speech_record(file,4)
             for rows in ([],[[0,1,'ありがとう。']],[[0,.2,'はい'],[.4,.6,'はい']]):
-                self.assertEqual(read(rows)[0],rows)
+                self.assertIsNone(read(rows))
+                self.assertEqual(read(rows,live.RECALL)[0],rows)
             for rows in ([[1,3,LOOP]],[[1,3,WATCH]],[[1,1.8,'ご視聴'],[1.9,3,'ありがとうございました。']]):
                 self.assertIsNone(read(rows))
                 self.assertEqual(read(rows,live.RECALL)[0],rows)

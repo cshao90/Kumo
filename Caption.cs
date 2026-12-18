@@ -39,7 +39,7 @@ sealed class Caption:Form {
         AutoScaleMode=AutoScaleMode.None;StartPosition=FormStartPosition.Manual;
         BackColor=TransparencyKey=Color.FromArgb(1,2,3);
         FormBorderStyle=FormBorderStyle.None;
-        ShowInTaskbar=false;DoubleBuffered=true;Text="Kumo AI 字幕";
+        ShowInTaskbar=false;DoubleBuffered=true;Text=Ui.T("Kumo AI 字幕","Kumo AI subtitles");
     }
     protected override bool ShowWithoutActivation{get{return true;}}
     protected override CreateParams CreateParams {

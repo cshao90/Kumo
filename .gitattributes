@@ -7,4 +7,5 @@ mpc-hc64.ini binary
 # Files distributed and verified byte for byte
 pkg/** -text
 updates/UpdateKey.cs text eol=lf
-Kumo-2.3.4-Tests.txt -text
+Kumo-*-Tests.txt -text
+*.png binary

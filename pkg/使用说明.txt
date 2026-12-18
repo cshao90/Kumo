@@ -1,5 +1,12 @@
-Kumo 2.3.4   |   Windows 10/11 x64
+Kumo 2.3.7   |   Windows 10/11 x64
 原版 MPC-HC 2.8.6 与本地多语字幕助手
+
+English • Double-click the Kumo tray icon. Select English (UI) under Language at the top right.
+For the full guide below, press Ctrl + F and search for EN in square brackets.
+
+界面语言
+双击任务栏时钟旁的 Kumo 图标，在字幕面板右上角的 Language 选择“简体中文 (UI)”或“English (UI)”。也可以右键托盘图标，打开“Language / 界面语言”。Kumo 面板和托盘菜单立即切换，MPC-HC 菜单在下次启动播放器时切换。
+界面语言会单独保存，不改变对白语言、字幕目标语言或当前翻译任务。想要英文字幕，请在“目标语言”选择“英语”并点“应用”。新安装时可在安装向导中选择语言。尚未保存选择时，中文 Windows 默认使用简体中文，其他系统默认使用英文。部分系统对话框按钮跟随 Windows 语言。
 
 一、播放
 从桌面启动“Kumo 播放器”，拖入视频或按 Ctrl + O。单击画面暂停或继续，双击画面切换全屏，右键打开 MPC-HC 原生菜单。按 O 可查看键盘、鼠标和音轨设置。
@@ -21,15 +28,15 @@ Windows 需要 .NET Framework 4.8 和 Microsoft Visual C++ x64 运行库，后�
 
 四、对照前后文翻译
 将目标语言设为简体中文或繁体中文。默认选“自然意译”，结合问答关系用中文口语表达。“忠实翻译”尽量保留原句措辞。选择“原文”时只识别对白。
-字幕面板的审校下拉框有三种选择。首次使用默认选择“重点审校”和“流畅优先”。升级后沿用原来的翻译风格、审校状态和播放策略。
+字幕面板的审校下拉框有四种选择。首次使用默认选择“重点审校”和“流畅优先”。升级后沿用原来的翻译风格、审校状态和播放策略。
 “关闭审校”直接使用初译。
 “重点审校”结合日文前后句核对人称、请求、转述、反问和否定，只对可疑句按需重译或修正。例如「手伝ってくれない？」通常是在请人帮忙。
 日译中时，间隔超过 4 秒的前后对白分开初译。连续对话里遇到“嗯”等短回应时，审校会向前查找相关提问，最多参考此前 20 秒内的 5 句。复译会检查借与还、请托方向、许可和否定。即使复译修正了某个细节，若还改动了其他事实，也可能保留初译。
-有词级时间戳时，日语断句会结合停顿、音高与音色变化，减少两人接话时的混句。无法识别人物身份，也不能拆分同时说话的声音。旧版可疑的重复或片尾致谢片段可能重新识别。日语和自动识别译为中文时使用新版译文缓存，不删除原有导出文件。
+有词级时间戳时，日语断句会结合停顿、音高与音色变化，减少两人接话时的混句。无法识别人物身份，也不能拆分同时说话的声音。日语和自动识别译为中文时使用新版译文缓存，不删除原有导出文件。
 “复译优先（实验）”在人称、动作方向或语气不一致时更倾向采用复译，也有可能改错。想尽量保留初译时可改选“语义审校（实验）”，希望减少额外等待时可用默认的“重点审校”。
 “语义审校（实验）”在日译中时，使用当前翻译模型独立通读日文原句和相邻对白，检查谁提出请求、谁来做、谁受益，以及转述和否定的范围。无法确定时保留原译。此模式会多花一些时间，无需另外下载模型。希望先看字幕时，可搭配“流畅优先”。
-其他语言译成中文时，两种审校模式都沿用原有流程，先通读中文草稿，再对照原文确认修改。缺少上下文、识别错误或多人同时说话时，仍可能判断错误。面板显示审校进度、回退批数和改动的句数。
-切换翻译风格或审校模式后，可能需要重新生成中文译文。原有识别缓存和已导出的 SRT 会保留。
+其他语言译成中文时，各种审校模式都沿用原有流程，先通读中文草稿，再对照原文确认修改。缺少上下文、识别错误或多人同时说话时，仍可能判断错误。面板显示审校进度、回退批数和改动的句数。
+切换翻译风格或审校模式后，可能需要重新生成中文译文。同一识别版本的原文缓存和已导出的 SRT 会保留。
 “流畅优先”先显示初译。连续缓冲达到 60 秒后后台审校，降至 30 秒时优先补充初译。暂停时和全片预译完成后会继续审校。已经上屏的句子保持不变，回看和导出时使用最新结果。
 “质量优先”等当前段审完再播放。勾选“缓冲后播放”还会等待所选的时长。主动点播放可以跳过等待，审校等待 60 秒无进展时会放行。若手动暂停，不会被自动恢复。两种策略共用同一份审校进度。
 每段约 18 秒，向前回听约 4 秒，向后预听约 7 秒，结合相邻原句和术语表翻译。日译中使用日文原句作为上下文，减少旧译错误的影响。如果一问一答落在不同片段，会尝试将前一段的简短问句和答句一起翻译，只显示新译的答句。Hy 按编号匹配译文。Sakura 按日文原句逐行翻译，参考邻近对白。译文条数不匹配时重新分批，避免字幕移到下一句。没有对白的片段可能为空。音频、字幕和视频都在本机处理。翻译服务仅在本机回环地址上运行，带临时访问密钥。
@@ -45,12 +52,12 @@ Windows 需要 .NET Framework 4.8 和 Microsoft Visual C++ x64 运行库，后�
 字幕层跟随 MPC-HC 窗口，切到其他应用后仍能看到未被遮挡的字幕，最小化播放器时隐藏，普通窗口和无边框全屏更适合。独占全屏可能遮挡字幕。若出现两排字幕，请关闭 MPC-HC 已加载的其他字幕。生成整片后，打开字幕文件夹，将所需语言的 .srt 拖进播放器，关闭托盘 AI 显示即可使用原生字幕功能。
 
 六、检查更新
-已在默认目录安装 2.1 至 2.3.3 的用户可关闭所有 Kumo 窗口，运行 Kumo-2.3.4-Upgrade.exe。Windows 1.x 或尚未安装的用户请使用完整安装包。2.2 及以上版本可以在字幕面板或托盘菜单中选择“检查更新”。启动时检查默认关闭，在托盘菜单打开后，将在启动时每天最多成功检查一次。检查会通过 HTTPS 下载含发行说明的小型更新包，不发送视频、字幕、术语或模型。
+已在默认目录安装 2.1 至 2.3.6 的用户可关闭所有 Kumo 窗口，运行 Kumo-2.3.7-Upgrade.exe。Kumo 1.x 或尚未安装的用户请使用完整安装包。2.2 及以上版本可以在字幕面板或托盘菜单中选择“检查更新”。启动时检查默认关闭，在托盘菜单打开后，将在启动时每天最多成功检查一次。检查会通过 HTTPS 下载含发行说明的小型更新包，不发送视频、字幕、术语或模型。
 更新通过签名检查后会显示版本说明。确认后，Kumo 会关闭自己管理的播放窗口并安装更新，完成时显示已安装的版本。遇到失败，可再次选择“检查更新”重试。保留用户数据、模型和播放设置。此更新渠道用于 Kumo 字幕助手和脚本，MPC-HC 引擎、运行库及其他大型依赖升级可能需要完整安装包。更新仅适用于默认安装路径。无需管理员权限。
 发布地址 https://kumo-desktop-updates.linenorchid3.chatgpt.site/
 
 七、数据与卸载
-%LOCALAPPDATA%\KumoData 存储模型、原文、字幕、术语表及缓存，卸载不会删除这些数据。故障时在关闭播放器前右键选择“查看最近错误”。模型文件损坏时可从面板选择“切换或修复模型”。更新清单使用 RSA-3072 签名，文件以 SHA-256 校验。EXE 未使用 Windows Authenticode 证书签名，请核对下载文件的 SHA-256。
+%LOCALAPPDATA%\KumoData 存储模型、原文、字幕、术语表及缓存，卸载不会删除这些数据。故障时在关闭播放器前右键选择“查看最近错误”。模型文件损坏时可从面板选择“检查或修复模型”。更新清单使用 RSA-3072 签名，文件以 SHA-256 校验。EXE 未使用 Windows Authenticode 证书签名，请核对下载文件的 SHA-256。
 本项目是独立集成版。MPC-HC 由 clsid2 等维护，使用原始二进制文件，许可见 engine\COPYING.txt。源码 https://github.com/clsid2/mpc-hc/tree/2.8.6
 llama.cpp b13335 使用 MIT 许可，见 llama\LICENSE.txt。Python 3.12.10 见 py\LICENSE.txt。第三方依赖的许可在对应的包目录中。模型及其许可独立提供。
 
@@ -77,9 +84,125 @@ llama.cpp b13335 使用 MIT 许可，见 llama\LICENSE.txt。Python 3.12.10 见 
 还可以选择“GPU 识别 + CPU 翻译”、“CPU 识别 + GPU 翻译”、“GPU 识别和翻译”或“仅 CPU”。组件缺失、驱动异常或显存不足时，部分工作可能改用 CPU。实际设备以性能栏为准。两项任务同时使用 GPU 可能争用资源。可根据识别和翻译速度、播放流畅度选择。
 “GPU 翻译 33/33 层”表示翻译引擎报告的 33 层全部交给显卡。识别设备看“GPU 识别”或“CPU 识别”。层数不能衡量显卡利用率。出现显存分配失败时，程序会尝试仅让 GPU 加载 12 层，其余由 CPU 计算。若切回 CPU，设备下方显示原因。可先释放显存或检查驱动，再点“重试 GPU 翻译”，程序会重新打开字幕任务并复用已完成片段。
 十二、对白复核
+2.3.6 增加轻声和多声道补听。遇到短促响声时，会在更短的时间范围内提升轻声。使用 Anime Whisper 时，播放器还会在原混音未检出人声的位置检查左右声道或环绕音轨的中置声道。
+强持续嘶声中，只对孤立的短促弱信号做降噪复核。检测到持续或明确的人声时保留原信号。仍可能漏字或听错。以上处理只用于生成字幕，不会改变播放声音，也不用下载新模型。
+2.3.5 会分段提升轻声。Anime Whisper 识别日语时，会在原声识别的空白处检查降噪后的音频。有独立人声证据时才尝试补听。播放器原声不变，不需要下载新模型。背景歌声、多人同时说话或声音很弱时仍可能漏听或误听。
+升级后首次打开旧片会重新生成字幕，以前导出的 SRT 文件保留。画面上很短的应答可从开始时间起显示到 550 毫秒，遇到下一句立即切换。导出的时间轴保持原有精度。
 Turbo 和 Small 使用 Silero VAD v6 检测语音，移植了 WhisperJAV 的双档参数和部分日语清洗规则。首轮语音阈值为 0.50，补听为 0.38，两侧留白分别为 240 和 160 毫秒。疑似“感谢观看”的片尾话会额外检查时长与实际语音占比，日译中还会对照原文复核。日语对白按句尾和停顿分句，减少重复、纯气声和极短空隙里的片尾套话，保留简短答话。程序将相邻的短对白空白合并补听，并按原时间戳逐一复核，复核重复和夹杂原文的译句。停顿、问答和声高变化有助于分句，无法标注说话人身份或分离同时发声的两个人。停顿分句仅对新识别的片段生效。日语影片可通过托盘菜单把对白语言指定为日语。
 
 2.2.12 会核对疑似片尾致谢和订阅提示的复听结果。没有语音依据的长串重复会被过滤。日译中遇到原文没有的片尾、混合标点复读或明显编号冲突时会补译。仍不可靠的句子会暂时显示原文。
 部分可疑片段会重新识别。手动加载的旧字幕文件不变。
 
 2.2.13 切换窗口后会重新检查字幕层的位置和透明度，并重画当前对白。前台窗口盖住的区域不会显示播放器的字幕。将两扇窗口并排即可边工作边看字幕。播放器最小化时隐藏字幕，还原后恢复。与 2.2.12 共用模型和字幕缓存。
+
+────────────────────────────────────────────────────────
+[EN] Kumo 2.3.7   |   English guide   |   Windows 10/11 x64
+
+01  Playback and interface language
+
+Open Kumo Player from the desktop or Start menu. Drag a local video into the player or press Ctrl + O. Click the picture to pause or resume, double-click for full screen, or right-click for MPC-HC controls. Press O for options, including keyboard, mouse and audio settings. To watch without the subtitle assistant, use the MPC-HC only shortcut. Playing videos requires no AI models.
+
+Double-click the Kumo icon near the Windows clock to open the subtitle panel. At the top right, open Language and choose English (UI) or 简体中文 (UI). You can also right-click the tray icon and choose Language / 界面语言. The Kumo panel and tray menu switch immediately. The MPC-HC menu changes the next time you start the player.
+
+Setup lets you choose the initial language. Without a saved preference, Kumo uses Simplified Chinese on Chinese-language Windows and English otherwise. Some standard buttons and system errors follow Windows. Changing the interface leaves your spoken language, subtitle target and current translation job unchanged.
+
+02  Your first subtitles
+
+1. Choose the language you hear under Speech. If automatic detection is wrong, select the language manually.
+2. Choose the subtitle language under Target and click Apply, or press Enter. The default target is Simplified Chinese. For English subtitles, choose English. For a transcript in the spoken language, choose Original.
+3. In Offline models, choose a speech model and, for translation, a translation model. For multilingual use, start with Whisper Large v3 Turbo and Hy-MT3-7B.
+4. Click Download or resume. You can close the panel and keep watching during downloads. Exiting Kumo stops the download. You can resume it later.
+5. Open the video. Kumo generates subtitles as it plays. To reopen the panel, double-click the tray icon. Back to player hides the panel and keeps the task running.
+
+You can type another target in the Target box, such as Icelandic. Use up to 32 letters or Chinese characters, including spaces and hyphens. Quality varies by language. Some scripts require additional Windows fonts. Changing targets can reuse existing speech and timing data. Changing the audio track, spoken language or speech model may require transcription again.
+
+Kumo supports embedded audio tracks in local video files. AI subtitles do not cover live streams, DVD menus or separately loaded audio tracks. Some tracks playable by MPC-HC may use audio formats the subtitle assistant cannot read.
+
+03  Models and offline use
+
+Speech recognition
+• Whisper Large v3 Turbo, multilingual, about 1.62 GB.
+• Whisper Small, multilingual, about 0.49 GB.
+• Anime Whisper, Japanese only, about 0.77 GB. Designed for anime and dubbed speech. Silero detects speech intervals. Long uninterrupted speech can produce coarse timing. Many short lines can take longer to process.
+
+Translation
+• Tencent Hy-MT3-7B Q4_K_M, multilingual, about 5.15 GB. Use this model for English subtitles.
+• SakuraLLM 7B v1.0 IQ4_XS, about 4.25 GB. Japanese to Simplified or Traditional Chinese only. It generates Simplified Chinese first, then converts to Traditional Chinese if selected. Noncommercial use only under CC BY-NC-SA 4.0.
+
+Either Japanese-specific model makes automatic speech detection use Japanese when that model is active. Switch back to multilingual models before choosing a different source language. Original requires only the speech model. Switching models stops the current subtitle job and keeps downloaded models.
+
+Model downloads come from Hugging Face and use SHA-256 verification. Once downloaded or imported, models work offline. To import a model pack, extract it, select the matching models, then click Import models. Choose the parent folder containing the matching speech subfolder (turbo, asr or anime). For translation, include Hy-MT3-7B-Q4_K_M.gguf, sakura.gguf or sakura-7b-qwen2.5-v1.0-iq4xs.gguf as appropriate.
+
+The AI assistant requires .NET Framework 4.8 and the Microsoft Visual C++ x64 runtime. The full installer includes a runtime installer. At least 16 GB of RAM is recommended. Kumo processes video, speech and subtitles locally. The translation server uses a local loopback connection and a temporary access key.
+
+04  Buffering, seeking and timing
+
+By default, playback begins immediately. Leave whole-video processing enabled to continue generating subtitles even while paused. The panel shows speech progress, generated lines and the duration ready to watch. When you seek, Kumo prioritizes the new position, continues toward the end, then fills earlier gaps. Loading a model or finishing a running request can take time. Closing or changing the video stops the current job. Completed parts are kept.
+
+If subtitles fall behind, enable Buffer before play and choose Current part, 30, 60 or 120 seconds. These values measure video time ready to play. Actual waiting time depends on your hardware and the audio. Click Play to skip the wait. A manual pause stays paused. Choose Replay last subtitle to revisit a missed line.
+
+Use the tray menu to move subtitles earlier or later in 100 ms steps or reset the offset. Keep the player visible when switching apps. Minimized windows hide subtitles. Use windowed or borderless full screen. Exclusive full screen can obscure the subtitle overlay. If two sets of subtitles appear, turn off other loaded subtitles in MPC-HC.
+
+05  Context and review for Chinese subtitles
+
+Style and review controls apply to Simplified and Traditional Chinese. Natural favors conversational wording. Faithful stays close to the source. Review off shows the first translation. Targeted review checks uncertain lines against nearby dialogue. For Japanese dialogue, Context review (beta) checks who did what, requests, quotations and negation. Retranslate (beta) more often favors a second translation, which can introduce errors. Both beta modes use the selected model and can take longer. Other source languages use the regular Chinese review process.
+
+Playback first shows the first translation while review continues in the background. A line already on screen stays unchanged. Replay and export use the latest accepted text. Quality first waits for the current part to be reviewed. Click Play to skip the wait. Playback can resume if review stalls for 60 seconds. Changing style or review mode can require new Chinese translations.
+
+To improve names or specialized terms, open the glossary from the tray menu. Enter one pair per line, for example Alice = 艾丽丝. Save as UTF-8 and reload subtitles from the tray menu. Kumo uses the first 400 characters. All targets share this glossary.
+
+06  Performance and NVIDIA GPUs
+
+Fast preloading adjusts parallel work to available CPU and memory. It leaves room for video playback and can use more CPU while paused. Turn it off to reduce load or fan noise. Turning off whole-video processing limits how far Kumo works ahead.
+
+Under Device, choose Auto (GPU speech first), CPU only, GPU speech with CPU translation, CPU speech with GPU translation, GPU for both, or CPU with GPU assistance. Install the requested GPU components in the panel. A compatible NVIDIA driver and enough video memory are required. If a component is missing or the GPU runs out of memory, Kumo may fall back to the CPU.
+
+CPU with GPU assistance needs Fast preloading and both GPU components. The CPU keeps transcribing. If the translation model fits fully on the GPU, translation is idle and memory permits, the GPU can transcribe an extra part. For CPU speech and GPU translation without that extra work, choose CPU speech, GPU translation.
+
+The performance display shows which devices are active. A rate of 2× means that stage processed two seconds of audio per second of work. A reading of 33/33 GPU layers means the translation model is fully loaded on the GPU. Actual GPU utilization varies. If GPU translation stops, free video memory or check your driver and click Retry GPU translation.
+
+07  Saving subtitles and managing space
+
+When processing finishes, open the subtitle folder from the tray menu. Kumo saves separate SRT files for each language, including .en.srt, .ja.srt and .original.srt. To use MPC-HC's built-in subtitle controls, drag a finished SRT into the player and turn off the AI overlay. The next time you open the same video with matching settings, Kumo can reuse a completed SRT.
+
+Open Storage to see cache and subtitle sizes. Close the video and other Kumo windows before clearing the cache. Unfinished parts may need transcription again. Cleanup preserves saved SRT files, settings and models. Optional automatic cleanup removes temporary cache unused for 30 days. Saved SRT files remain until you delete them.
+
+Models, subtitles, settings, glossary and cache are in %LOCALAPPDATA%\KumoData. Uninstalling keeps this folder. If you no longer use the older Qwen model, close Kumo before removing %LOCALAPPDATA%\KumoData\models\qwen.gguf. Keep the models you still use.
+
+08  Troubleshooting
+
+• No subtitles. Check that AI subtitles are enabled in the tray menu, confirm the selected audio track and spoken language, and wait for the buffer to fill. Choose Original to check what the speech model heard. If that transcript is missing lines, try another speech model.
+• Quiet dialogue or distracting sounds. Kumo boosts quiet passages for recognition. Anime Whisper also checks clearer stereo or surround center channels for missed speech. This does not change playback audio. Heavy music, noise, accents and overlapping voices can still cause errors. Kumo cannot reliably identify individual speakers.
+• Missing translations. Kumo may temporarily show the original line when translation fails. Reload subtitles from the tray menu to retry affected parts.
+• Model errors. Click Check or repair models. For startup issues, open %LOCALAPPDATA%\KumoData in File Explorer and check startup.log. Use the tray menu to view recent errors before closing Kumo. If the assistant fails, the MPC-HC only shortcut still allows playback.
+
+09  Updates
+
+For Kumo 2.1 through 2.3.6 installed in the default location, close all Kumo windows and run Kumo-2.3.7-Upgrade.exe. For a first installation or Kumo 1.x, use the full installer. The update keeps existing settings, models and saved subtitles.
+
+Choose Check for updates in the panel or tray menu for available releases. When you confirm, Kumo closes the playback windows it manages and installs the update. A completion dialog shows the installed version. If the update fails, reopen Kumo and try again. Automatic checks at startup are optional. Updates to MPC-HC and major runtime components may require a full installer.
+
+Update checks use HTTPS and do not send videos, subtitles, terms or models. Signed update packages use RSA-3072 and SHA-256 verification. The Windows executable has no Authenticode signature. Check the published SHA-256 hash of your download.
+https://kumo-desktop-updates.linenorchid3.chatgpt.site/
+
+10  Licenses and sources
+
+Kumo is an independent integration. Kumo-specific code is licensed under GPLv3. MPC-HC 2.8.6 retains its own license in engine\COPYING.txt. See llama\LICENSE.txt for llama.cpp b13335 and py\LICENSE.txt for Python 3.12.10. Other components and model weights have separate terms. Check the applicable model cards and licenses before redistribution or commercial use.
+
+MPC-HC source
+https://github.com/clsid2/mpc-hc/tree/2.8.6
+
+Multilingual speech models
+https://huggingface.co/mobiuslabsgmbh/faster-whisper-large-v3-turbo
+https://huggingface.co/Systran/faster-whisper-small
+
+Anime Whisper and the quantumcookie INT8 conversion, listed under MIT
+https://huggingface.co/litagin/anime-whisper
+https://huggingface.co/quantumcookie/anime-whisper-ct2-int8
+
+Hy-MT3
+https://huggingface.co/tencent/Hy-MT3-7B-GGUF
+
+SakuraLLM, noncommercial use only
+https://huggingface.co/SakuraLLM/Sakura-7B-Qwen2.5-v1.0-GGUF
+https://creativecommons.org/licenses/by-nc-sa/4.0/

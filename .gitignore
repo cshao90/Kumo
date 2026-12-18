@@ -33,7 +33,7 @@ Thumbs.db
 /build/*
 !/build/*.sh
 !/build/bootstrap.py
-!/build/gui234.py
+!/build/gui237.py
 !/build/wine-env
 /pkg/engine/
 /pkg/py/*

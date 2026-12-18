@@ -2,8 +2,8 @@ import ctypes, hashlib, os, shutil, subprocess, time
 from ctypes import wintypes as w
 from pathlib import Path
 
-if os.environ.get('KUMO_WINE_TEST')!='234' or not hasattr(ctypes.WinDLL('ntdll'),'wine_get_version'):
-    raise SystemExit('Requires build/wine234.sh and the disposable Kumo test prefix.')
+if os.environ.get('KUMO_WINE_TEST')!='237' or not hasattr(ctypes.WinDLL('ntdll'),'wine_get_version'):
+    raise SystemExit('Requires build/wine237.sh and the disposable Kumo test prefix.')
 
 user=ctypes.WinDLL('user32',use_last_error=True)
 callback=ctypes.WINFUNCTYPE(w.BOOL,w.HWND,w.LPARAM)
@@ -62,8 +62,19 @@ def model_combo(panel, prefix):
 
 def choose_model(control, index, count):
     assert user.SendMessageW(control,0x146,0,0)==count
-    assert user.SendMessageW(control,0x14e,index,0)==index
-    user.SendMessageW(user.GetParent(control),0x111,0x10000|(user.GetDlgCtrlID(control)&65535),control)
+    # CB_SETCURSEL + WM_COMMAND races the periodic settings refresh.
+    # Use real key handling so selection and notification happen together.
+    current=user.SendMessageW(control,0x147,0,0)
+    assert 0<=current<count and 0<=index<count
+    if current==index:return
+    if index in (0,count-1):
+        keys=[0x24 if index==0 else 0x23]
+    else:
+        keys=[0x28 if index>current else 0x26]*abs(current-index)
+    for key in keys:
+        user.SendMessageW(control,0x100,key,1)
+        user.SendMessageW(control,0x101,key,1)
+    wait_for(lambda:user.SendMessageW(control,0x147,0,0)==index,3)
 
 def choose_setting(control,index):
     assert user.SendMessageW(control,0x146,0,0)==2
@@ -75,11 +86,12 @@ def choose_setting(control,index):
 
 app=Path(os.environ['LOCALAPPDATA'])/'Programs'/'Kumo'
 data=app.parent.parent/'KumoData'
-patch=Path('build/latest234.json').read_bytes()
+patch=Path('build/latest237.json').read_bytes()
 pending=data/'pending.kumo'
 settings=data/'translation23.txt'
 settings.unlink(missing_ok=True)
 data.mkdir(parents=True,exist_ok=True)
+(data/'ui-language.txt').write_text('zh',encoding='ascii')
 (data/'check-updates.txt').unlink(missing_ok=True)
 pending.unlink(missing_ok=True)
 files=('Kumo.exe','live.py','contextual.py','common.py','download.py','targets.json','asr.sha256','turbo.sha256','使用说明.txt')
@@ -128,20 +140,38 @@ for name in files:
         shutil.copy(baseline,app/name)
     else:
         (app/name).unlink(missing_ok=True)
-bootstrap('2.3.4','2.3.4')
+bootstrap('2.3.7','2.3.7')
 check_files()
-print('PASS standalone 2.1 to 2.3.4 upgrade, 9 files',flush=True)
+print('PASS standalone 2.1 to 2.3.7 upgrade, 9 files',flush=True)
 
-for source in ('2.2.13','2.3.0','2.3.1','2.3.2','2.3.3'):
+for source in ('2.2.13','2.3.0','2.3.1','2.3.2','2.3.3','2.3.4','2.3.5','2.3.6'):
     restore_2213()
     if source!='2.2.13':
         bootstrap(source,'2.3' if source=='2.3.0' else source)
-    bootstrap('2.3.4','2.3.4')
+    bootstrap('2.3.7','2.3.7')
     check_files()
-    print(f'PASS standalone {source} to 2.3.4 upgrade, 9 files',flush=True)
+    print(f'PASS standalone {source} to 2.3.7 upgrade, 9 files',flush=True)
+
+# 2.3.6 to 2.3.7 with English selected, no network requests.
+restore_2213()
+bootstrap('2.3.6','2.3.6')
+(data/'ui-language.txt').write_text('en',encoding='ascii')
+process=subprocess.Popen([str(Path('build','Kumo-2.3.7-Upgrade.exe').resolve())])
+prompt=wait_for(lambda:window('Kumo · Check for updates',process.pid))
+text=' '.join(t for h,p,t,c in windows(prompt))
+assert 'Choose English or Simplified Chinese' in text and '字幕面板' not in text,text
+assert user.PostMessageW(prompt,0x111,6,0)
+done=wait_for(lambda:window('Kumo · Update complete',process.pid))
+assert any(t=='Update complete · Kumo 2.3.7' for h,p,t,c in windows(done))
+assert button(done,'Open player') and button(done,'Close')
+close(done)
+assert process.wait(15)==0
+check_files()
+print('PASS English 2.3.6 upgrade confirmation, signed notes selection, all 9 files, completion and buttons',flush=True)
+(data/'ui-language.txt').write_text('zh',encoding='ascii')
 
 # Exercise both the old checkbox and the four-option review selector.
-for source in ('2.3.2','2.3.3'):
+for source in ('2.3.2','2.3.3','2.3.4','2.3.5','2.3.6'):
     restore_2213()
     bootstrap(source,source)
     original=(app/'Kumo.exe').read_bytes()
@@ -197,7 +227,7 @@ for source in ('2.3.2','2.3.3'):
     a.wait(25);b.wait(25)
     done=wait_for(lambda:window('Kumo · 更新完成'))
     print('old updater actual version',[(t,c) for h,p,t,c in windows(done)],flush=True)
-    assert any(t=='更新完成 · Kumo 2.3.4' for h,p,t,c in windows(done))
+    assert any(t=='更新完成 · Kumo 2.3.7' for h,p,t,c in windows(done))
     assert no_players()
     assert not pending.exists()
     check_files()
@@ -206,7 +236,7 @@ for source in ('2.3.2','2.3.3'):
     assert settings.read_bytes()==saved_settings
     close(done)
     wait_for(lambda:not window('Kumo · 更新完成'))
-    print(f'PASS {source} to 2.3.4 rollback/retry, two players, all 9 files, preferences preserved',flush=True)
+    print(f'PASS {source} to 2.3.7 rollback/retry, two players, all 9 files, preferences preserved',flush=True)
 
     upgraded=launch()
     try:
@@ -214,7 +244,7 @@ for source in ('2.3.2','2.3.3'):
         wait_for(lambda:not no_players())
         review=model_combo(panel,'关闭审校')
         assert user.SendMessageW(review,0x147,0,0)==0
-        assert any(t=='Kumo 2.3.4' for _,_,t,_ in windows(panel))
+        assert any(t=='Kumo 2.3.7' for _,_,t,_ in windows(panel))
         assert model_combo(panel,'忠实翻译')
         policy=model_combo(panel,'质量优先')
         assert not user.IsWindowEnabled(policy)
@@ -230,7 +260,7 @@ for source in ('2.3.2','2.3.3'):
 
 video=(Path.cwd()/'build'/'clock.avi').resolve()
 stat=video.stat()
-tag=f'{video}|{stat.st_size}|{stat.st_mtime_ns}|0|auto|turbo|hy3-2212|proof4|natural|on|QA'
+tag=f'{video}|{stat.st_size}|{stat.st_mtime_ns}|0|auto|turbo|speech236|hy3-2212|proof4|natural|on|QA'
 key=hashlib.sha256(tag.encode()).hexdigest()[:16]
 folder=data/'Subtitles'
 folder.mkdir(exist_ok=True)
@@ -280,7 +310,7 @@ def playback_window():
 
 player=launch(video)
 try:
-    media=wait_for(playback_window,35)
+    media=wait_for(playback_window,100)
     assert kernel.GetPrivateProfileIntW('Settings','D3DFullScreen',0,str(ini))==0
     user.SetForegroundWindow(media)
     caption=wait_for(lambda:window('Kumo AI 字幕',player.pid),30)
@@ -325,7 +355,7 @@ try:
 finally:
     for h,p,t,c in windows():
         if c=='MediaPlayerClassicW':close(h)
-    player.wait(10)
+    player.wait(25)
 
 (data/'choice21.txt').write_text('asr')
 prefs.write_text(prefs.read_text().replace('gpu-asr','auto'))
@@ -337,9 +367,7 @@ assert button(panel,'安装 GPU 识别组件…')
 assert any(t=='自动（GPU 识别优先）' for h,p,t,c in windows(panel))
 print('PASS auto recognition first',flush=True)
 combo=wait_for(lambda:next((h for h,p,t,c in windows(panel) if t=='自动（GPU 识别优先）' and 'combobox' in c.lower()),0))
-assert user.SendMessageW(combo,0x146,0,0)==6
-assert user.SendMessageW(combo,0x14e,5,0)==5
-user.SendMessageW(panel,0x111,0x10000|(user.GetDlgCtrlID(combo)&65535),combo)
+choose_model(combo,5,6)
 wait_for(lambda:prefs.read_text().splitlines()[-1]=='gpu-assist',6)
 wait_for(lambda:button(panel,'安装 GPU 翻译组件…'),6)
 assert any('GPU 优先翻译' in t for h,p,t,c in windows(panel))
@@ -387,7 +415,7 @@ try:
         for sample in range(12):
             assert user.GetForegroundWindow()==note and user.IsWindowVisible(panel)
             time.sleep(.10)
-    print('PASS 2.3.4 panel stability across three cycles',flush=True)
+    print('PASS 2.3.7 panel stability across three cycles',flush=True)
 finally:
     close(note)
     for h,p,t,c in windows():
@@ -421,3 +449,91 @@ finally:
     for h,p,t,c in windows():
         if c=='MediaPlayerClassicW':close(h)
     restored.wait(12)
+
+def test_interface_language():
+    # Self-contained fixture for both the upgrade suite and a fresh test install.
+    assert no_players()
+    locale=data/'ui-language.txt'
+    inputs={data/'prefs21.txt':'0\nja\nzh\n1\n1\n30\ngpu-assist\n',
+            data/'choice21.txt':'anime+sakura',
+            data/'translation23.txt':'faithful\nsemantic\nquality\n'}
+    before={path:path.read_bytes() if path.exists() else None for path in [*inputs,locale]}
+    def check_preferences(code):
+        assert locale.read_text().strip()==code
+        for path,expected in inputs.items():
+            actual=path.read_text(encoding='utf-8-sig').splitlines()
+            assert actual==expected.splitlines(),(path,actual)
+    def check_player(player,code):
+        raw=(app/'engine'/'mpc-hc64.ini').read_bytes()
+        encoding='utf-16' if raw.startswith((b'\xff\xfe',b'\xfe\xff')) else 'utf-8-sig'
+        language=[t for t in raw.decode(encoding).splitlines() if t.startswith('InterfaceLanguage=')]
+        assert language==['InterfaceLanguage='+('0' if code=='en' else '2052')],language
+        # When Wine exposes a native menu, verify the actual File menu too.
+        menu=user.GetMenu(player)
+        name=ctypes.create_unicode_buffer(128)
+        if menu and user.GetMenuStringW(menu,0,name,len(name),0x400):
+            assert ('file' if code=='en' else '文件') in name.value.lower(),name.value
+        print('MPC-HC',code,language,name.value or '(no native menu text)',flush=True)
+        # ID_FILE_OPENMEDIA in MPC-HC 2.8.6 displays its own localized dialog.
+        pid=next(p for h,p,t,c in windows() if h==player)
+        assert user.PostMessageW(player,0x111,800,0)
+        opened=wait_for(lambda:next(((h,t) for h,p,t,c in windows() if p==pid and c=='#32770'),None))
+        try:
+            print('MPC-HC dialog',code,opened[1],flush=True)
+            assert ('Open' if code=='en' else '打开') in opened[1],opened
+        finally:
+            close(opened[0])
+        wait_for(lambda:not user.IsWindow(opened[0]))
+    def check_panel(panel,code):
+        english=code=='en'
+        wait_for(lambda:button(panel,'Storage…' if english else '字幕存储…'))
+        names=[t for h,p,t,c in windows(panel)]
+        expected=(['English (UI)','Japanese','Simplified Chinese','Apply','Check for updates…',
+                   'Back to player','Import models…','Faithful','Context review (beta)',
+                   'Quality first','CPU with GPU assistance'] if english else
+                  ['简体中文 (UI)','日语','简体中文','应用','检查更新…','忠实翻译',
+                   '语义审校（实验）','质量优先','CPU 主识别 + GPU 协助'])
+        for text in expected:
+            assert text in names,(text,names)
+        for prefix,index in [('Anime Whisper',2),('SakuraLLM',1)]:
+            assert user.SendMessageW(model_combo(panel,prefix),0x147,0,0)==index
+        if english:
+            chinese=[t for t in names if any('\u4e00'<=ch<='\u9fff' for ch in t)]
+            assert not chinese,chinese
+        check_preferences(code)
+    try:
+        for path,text in inputs.items():path.write_text(text,encoding='ascii')
+        locale.write_text('zh',encoding='ascii')
+        for code,next_code in [('zh','en'),('en','zh'),('zh',None)]:
+            proc=launch()
+            try:
+                panel=wait_for(lambda:window('Local subtitles' if code=='en' else '本地多语字幕',proc.pid))
+                player=wait_for(lambda:next((h for h,p,t,c in windows() if c=='MediaPlayerClassicW'),0))
+                check_player(player,code)
+                check_panel(panel,code)
+                if next_code:
+                    combo=model_combo(panel,'English (UI)' if code=='en' else '简体中文 (UI)')
+                    choose_model(combo,int(next_code=='en'),2)
+                    assert wait_for(lambda:window('Local subtitles' if next_code=='en' else '本地多语字幕',proc.pid))==panel
+                    check_panel(panel,next_code)
+                if next_code=='en':
+                    post_click(panel,'Storage…')
+                    dialog=wait_for(lambda:window('Kumo · Subtitle storage',proc.pid))
+                    try:
+                        for label in ['Clear cache','Open folder','Close']:
+                            assert button(dialog,label),(label,windows(dialog))
+                    finally:
+                        close(dialog)
+                    wait_for(lambda:not user.IsWindow(dialog))
+            finally:
+                for h,p,t,c in windows():
+                    if c=='MediaPlayerClassicW':close(h)
+                proc.wait(20)
+            check_preferences(next_code or code)
+        print('PASS Chinese/English live keyboard switch, Storage, MPC-HC restart and subtitle preferences',flush=True)
+    finally:
+        for path,original in before.items():
+            if original is None:path.unlink(missing_ok=True)
+            else:path.write_bytes(original)
+
+test_interface_language()

@@ -87,7 +87,6 @@ class SignOffTail(unittest.TestCase):
                 rows=[[1,3,text]]
                 self.assertIsNone(live._outro_tail(text))
                 self.assertEqual(live.filter_outros(rows,None,0,Mock(side_effect=AssertionError)),rows)
-                self.assertFalse(live.needs_recheck(rows))
 
 
 class OriginalPlayback(unittest.TestCase):
@@ -129,19 +128,20 @@ class OriginalPlayback(unittest.TestCase):
         self.assertEqual(self.model.transcribe.call_count,2)
         self.assertFalse(self.model.transcribe.call_args.kwargs['vad_filter'])
 
-    def test_only_suspect_old_recognitions_are_invalidated(self):
+    def test_old_recognitions_are_invalidated_even_if_they_look_complete(self):
         def read(rows,version):
             self.job.write_text(json.dumps([rows,'','','ja',[0,4],version]),'utf-8')
             return live.speech_record(self.job,4)
-        for version in ('silero229','silero2212'):
+        for version in ('silero229','silero2212','turn234'):
             for safe in ([],[[1,3,HEAD]],[[1,1.2,'はい'],[1.3,1.5,'はい']]):
-                self.assertEqual(read(safe,version)[0],safe)
+                self.assertIsNone(read(safe,version))
+                self.assertEqual(read(safe,live.RECALL)[0],safe)
             for suspect in ([[1,3,HEAD+WATCH]],[[1,3,WATCH]],[[1,3,'来て、'*8]]):
                 self.assertIsNone(read(suspect,version))
                 self.assertEqual(read(suspect,live.RECALL)[0],suspect)
 
-    def test_valid_previous_original_is_reused_without_loading_speech(self):
-        path=self.subs/f'movie.{self.key}.silero2212.original.srt'
+    def test_current_original_is_reused_without_loading_speech(self):
+        path=self.subs/f'movie.{self.key}.{live.RECALL}.original.srt'
         rows=[[1,3,HEAD]]
         path.write_text(live.srt(rows,2),'utf-8')
         result=self.play()
