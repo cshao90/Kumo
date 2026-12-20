@@ -1,4 +1,4 @@
-Kumo 2.3.7   |   Windows 10/11 x64
+Kumo 2.3.8   |   Windows 10/11 x64
 原版 MPC-HC 2.8.6 与本地多语字幕助手
 
 English • Double-click the Kumo tray icon. Select English (UI) under Language at the top right.
@@ -15,10 +15,11 @@ For the full guide below, press Ctrl + F and search for EN in square brackets.
 二、首次使用 AI
 双击任务栏托盘里的 Kumo 图标，在“离线模型”内分别选择“语音识别”和“字幕翻译”。已经装好的组合立即生效。缺少模型时点“下载或继续下载”。模型从 Hugging Face 下载，支持断点续传和 SHA-256 校验。下载期间可以播放影片，关闭面板不影响下载，退出 Kumo 会停止任务。切换组合会停止当前字幕任务并保留已有模型。目标语言设为“原文”后只需下载所选语音模型。
 多语种可选 Whisper Large v3 Turbo（约 1.62 GB）或 Whisper Small（约 0.49 GB）配合腾讯 Hy-MT3-7B Q4_K_M（约 5.15 GB）。2.2.8 及以后版本已下载的对应模型可以继续使用。旧版 qwen.gguf 不再需要。确认不用它后可退出 Kumo 并自行删除 %LOCALAPPDATA%\KumoData\models\qwen.gguf。
-日语还有两个可选模型，既可以单独更换，也可以一起用。选中任一日语专用模型后，“自动”按日语处理。更换为其他对白语言前，请先切回多语种模型。只显示原文时翻译选择不生效。
+日语有专用的语音识别和翻译选项，可以独立选择。选中任一日语专用模型后，“自动”按日语处理。更换为其他对白语言前，请先切回多语种模型。只显示原文时翻译选择不生效。
+• 日语增强使用 Whisper Large v3 Turbo 和 SenseVoiceSmall 交叉识别，总共约 1.86 GB。已下载 Turbo 时，只需再下载约 240 MB。Turbo 按所选设备运行，SenseVoiceSmall 在 CPU 上复核。日语增强适合试着找回漏听的轻声对白，会多用一些内存和处理时间。若当前组合够用，无需下载。
 • Anime Whisper 适合日语动画和配音，采用 quantumcookie 的 CTranslate2 INT8 转换版，约 0.77 GB。时间轴使用 Silero 检测的短语音片段，连续说话时分段可能较粗。每个片段独立解码，短句密集时可能较慢。原模型 https://huggingface.co/litagin/anime-whisper ，转换版 https://huggingface.co/quantumcookie/anime-whisper-ct2-int8 ，模型卡标示 MIT。
 • SakuraLLM 7B 基于 Qwen2.5，采用 v1.0 IQ4_XS，约 4.25 GB，限日语译为简体或繁体中文。先生成简体中文，再按需要转换繁体。选用其他目标语言前请切回 Hy-MT3。模型由 SakuraLLM 发布，限非商业使用。模型和许可见 https://huggingface.co/SakuraLLM/Sakura-7B-Qwen2.5-v1.0-GGUF 与 https://creativecommons.org/licenses/by-nc-sa/4.0/ 。
-若已下载离线包，先解压，选好对应组合，点“导入模型…”。选择含 turbo、asr 或 anime 对应子目录及所选翻译权重的目录。Hy 使用 Hy-MT3-7B-Q4_K_M.gguf，Sakura 使用 sakura.gguf 或官方原文件名 sakura-7b-qwen2.5-v1.0-iq4xs.gguf。“原文”无需提供翻译权重。
+若已下载离线包，先解压，选好对应组合，点“导入模型…”。选择含 turbo、asr 或 anime 对应子目录及所选翻译权重的目录。日语增强需要同级的 turbo 和 sense 文件夹，后者中应有 model.int8.onnx 和 tokens.txt。Hy 使用 Hy-MT3-7B-Q4_K_M.gguf，Sakura 使用 sakura.gguf 或官方原文件名 sakura-7b-qwen2.5-v1.0-iq4xs.gguf。“原文”无需提供翻译权重。
 Windows 需要 .NET Framework 4.8 和 Microsoft Visual C++ x64 运行库，后者已随安装包提供。建议至少 16 GB 内存。缺少 GPU 组件时使用 CPU，处理速度取决于硬件、对白密度和片长。
 
 三、选择字幕语言
@@ -27,6 +28,10 @@ Windows 需要 .NET Framework 4.8 和 Microsoft Visual C++ x64 运行库，后�
 切换目标语言时会重新打开当前字幕任务，尽量复用已识别片段和时间轴。尚未生成的译文仍需计算。片源、音轨、对白语言或语音模型改变时，需要重新识别。译文按语言另存，例如 .en.srt、.ja.srt、.zh-Hant.srt。自定义语言用短标识区分。原文为 .original.srt。术语表在各语言间共享，切换时可按需要修改。
 
 四、对照前后文翻译
+真人对白常有背景声和抢话。如果 Anime Whisper 漏句，可切到“日语增强”，保留正在用的翻译模型，在同一段视频比较。补听会核对原声与时间。若只确认了半句，字幕可能保留省略号。即使译文读起来通顺，也可能听错或译错。
+日语字幕看不懂时，先把“对白语言”设为“日语”，再把“目标语言”改为“原文”并点“应用”，对照同一时间的声音。原文已经漏字或听错，请检查音轨和“对白语言”，再试另一款语音识别模型。若原文准确但中文不自然，选回中文，试试“自然意译”和“重点审校”。切换翻译模型可以复用同版本的语音识别结果。
+SakuraLLM 的“自然意译”会连读被停顿拆开的主语和后半句。原文仍保留识别时的时间轴。开启审校后，遇到当前动作被相邻对白替换时，可能单独重译这一句。升级后，日语和自动识别会使用新的缓存，初次打开时需要重新识别。原有模型、设置和旧 SRT 会保留。
+快进打断翻译后，SakuraLLM 的“自然意译”会在回填时核对已显示的头两句。如果上下文变了，就重新翻译这两句。选用“重点审校”和“流畅优先”且术语表为空时，Kumo 还会用新识别的后文复核分段处的部分问句。如果日文省略了人称，而两次译文只有“我”和“你”不同，中文也可以省略这个代词。多人同时说话仍可能让模型认错人物。
 将目标语言设为简体中文或繁体中文。默认选“自然意译”，结合问答关系用中文口语表达。“忠实翻译”尽量保留原句措辞。选择“原文”时只识别对白。
 字幕面板的审校下拉框有四种选择。首次使用默认选择“重点审校”和“流畅优先”。升级后沿用原来的翻译风格、审校状态和播放策略。
 “关闭审校”直接使用初译。
@@ -52,7 +57,7 @@ Windows 需要 .NET Framework 4.8 和 Microsoft Visual C++ x64 运行库，后�
 字幕层跟随 MPC-HC 窗口，切到其他应用后仍能看到未被遮挡的字幕，最小化播放器时隐藏，普通窗口和无边框全屏更适合。独占全屏可能遮挡字幕。若出现两排字幕，请关闭 MPC-HC 已加载的其他字幕。生成整片后，打开字幕文件夹，将所需语言的 .srt 拖进播放器，关闭托盘 AI 显示即可使用原生字幕功能。
 
 六、检查更新
-已在默认目录安装 2.1 至 2.3.6 的用户可关闭所有 Kumo 窗口，运行 Kumo-2.3.7-Upgrade.exe。Kumo 1.x 或尚未安装的用户请使用完整安装包。2.2 及以上版本可以在字幕面板或托盘菜单中选择“检查更新”。启动时检查默认关闭，在托盘菜单打开后，将在启动时每天最多成功检查一次。检查会通过 HTTPS 下载含发行说明的小型更新包，不发送视频、字幕、术语或模型。
+已在默认目录安装 2.1 至 2.3.7 的用户可关闭所有 Kumo 窗口，运行 Kumo-2.3.8-Upgrade.exe。Kumo 1.x 或尚未安装的用户请使用完整安装包。2.2 及以上版本可以在字幕面板或托盘菜单中选择“检查更新”。启动时检查默认关闭，在托盘菜单打开后，将在启动时每天最多成功检查一次。检查会通过 HTTPS 下载含发行说明的小型更新包，不发送视频、字幕、术语或模型。
 更新通过签名检查后会显示版本说明。确认后，Kumo 会关闭自己管理的播放窗口并安装更新，完成时显示已安装的版本。遇到失败，可再次选择“检查更新”重试。保留用户数据、模型和播放设置。此更新渠道用于 Kumo 字幕助手和脚本，MPC-HC 引擎、运行库及其他大型依赖升级可能需要完整安装包。更新仅适用于默认安装路径。无需管理员权限。
 发布地址 https://kumo-desktop-updates.linenorchid3.chatgpt.site/
 
@@ -70,7 +75,9 @@ llama.cpp b13335 使用 MIT 许可，见 llama\LICENSE.txt。Python 3.12.10 见 
 退出时自动清理 30 天未使用的临时缓存默认关闭。启用后约每天在最后一个 Kumo 窗口退出时检查一次。清理临时缓存只处理已知的识别与译文片段，不删 SRT、模型和设置。未完成的片段可能需要重新识别。已导出的 SRT 会一直保留，如需删除，可通过“打开字幕文件夹”自行管理。
 
 九、翻译恢复
-模型输出中断时会尝试缩小批次补译。多次失败的句子暂用带〔原文〕标注的对白，其他时间轴照常处理。重新加载字幕时会重试受影响的片段。遇到损坏的识别缓存会重新识别对应片段，模型索引不完整时按哈希校验重建。
+即使原文和译文行数相同，模型也可能把两个说话人的内容合在一条字幕里。SakuraLLM 会核对连续问答、动作和数字是否对应。疑似连续错位时，程序会保留时间轴，改用更小的组重新翻译。
+重译时会保留风格和术语表。如果相邻两句的编号互换，或部分明确否定的动作被译成肯定，程序会单独核对。反问、省略和成语仍然可能误译。
+SakuraLLM 生成一长串重复文字时，程序会提前中止该批次。模型输出中断时会尝试缩小批次补译。多次失败的句子暂用带〔原文〕标注的对白，其他时间轴照常处理。重新加载字幕时会重试受影响的片段。遇到损坏的识别缓存会重新识别对应片段，模型索引不完整时按哈希校验重建。
 
 十、动态性能调度
 高性能预读取消了单阶段最多 8 个 CPU 线程的限制。以 16 个逻辑处理器为例，播放时预留 2 个给系统和视频，暂停时可使用全部 16 个。两个阶段同时用 CPU 时，播放中识别和翻译各分配 7 个逻辑处理器，暂停时识别分配 12 个、翻译 4 个。单阶段可以使用完整预算。GPU 参与时根据识别、翻译的实际设备调整分配。每次阶段变化和播放状态更新时调整进程亲和性。系统不允许调整时会在面板注明。CPU 占用率和实际速度还受模型、显存、内存带宽等因素影响。
@@ -84,6 +91,8 @@ llama.cpp b13335 使用 MIT 许可，见 llama\LICENSE.txt。Python 3.12.10 见 
 还可以选择“GPU 识别 + CPU 翻译”、“CPU 识别 + GPU 翻译”、“GPU 识别和翻译”或“仅 CPU”。组件缺失、驱动异常或显存不足时，部分工作可能改用 CPU。实际设备以性能栏为准。两项任务同时使用 GPU 可能争用资源。可根据识别和翻译速度、播放流畅度选择。
 “GPU 翻译 33/33 层”表示翻译引擎报告的 33 层全部交给显卡。识别设备看“GPU 识别”或“CPU 识别”。层数不能衡量显卡利用率。出现显存分配失败时，程序会尝试仅让 GPU 加载 12 层，其余由 CPU 计算。若切回 CPU，设备下方显示原因。可先释放显存或检查驱动，再点“重试 GPU 翻译”，程序会重新打开字幕任务并复用已完成片段。
 十二、对白复核
+2.3.8 的日语增强为可选功能。要对比听写效果，请先把“对白语言”设为“日语”，再把“目标语言”切换为“原文”。找到同一段对白，分别使用 Turbo 和“日语增强”播放。选择“简体中文”或“繁體中文”可以对比翻译效果。SakuraLLM 在“自然意译”下会尝试连读未说完的句子。仍可能误听、漏译，特别是背景声很响或两人同时说话时。
+
 2.3.6 增加轻声和多声道补听。遇到短促响声时，会在更短的时间范围内提升轻声。使用 Anime Whisper 时，播放器还会在原混音未检出人声的位置检查左右声道或环绕音轨的中置声道。
 强持续嘶声中，只对孤立的短促弱信号做降噪复核。检测到持续或明确的人声时保留原信号。仍可能漏字或听错。以上处理只用于生成字幕，不会改变播放声音，也不用下载新模型。
 2.3.5 会分段提升轻声。Anime Whisper 识别日语时，会在原声识别的空白处检查降噪后的音频。有独立人声证据时才尝试补听。播放器原声不变，不需要下载新模型。背景歌声、多人同时说话或声音很弱时仍可能漏听或误听。
@@ -96,7 +105,7 @@ Turbo 和 Small 使用 Silero VAD v6 检测语音，移植了 WhisperJAV 的双�
 2.2.13 切换窗口后会重新检查字幕层的位置和透明度，并重画当前对白。前台窗口盖住的区域不会显示播放器的字幕。将两扇窗口并排即可边工作边看字幕。播放器最小化时隐藏字幕，还原后恢复。与 2.2.12 共用模型和字幕缓存。
 
 ────────────────────────────────────────────────────────
-[EN] Kumo 2.3.7   |   English guide   |   Windows 10/11 x64
+[EN] Kumo 2.3.8   |   English guide   |   Windows 10/11 x64
 
 01  Playback and interface language
 
@@ -123,15 +132,16 @@ Kumo supports embedded audio tracks in local video files. AI subtitles do not co
 Speech recognition
 • Whisper Large v3 Turbo, multilingual, about 1.62 GB.
 • Whisper Small, multilingual, about 0.49 GB.
+• Japanese Enhanced, about 1.86 GB total. Reuses Whisper Large v3 Turbo and adds about 240 MB for SenseVoiceSmall. Turbo follows your device selection. SenseVoiceSmall checks gaps and incomplete speech on CPU. This optional mode uses extra memory and processing time.
 • Anime Whisper, Japanese only, about 0.77 GB. Designed for anime and dubbed speech. Silero detects speech intervals. Long uninterrupted speech can produce coarse timing. Many short lines can take longer to process.
 
 Translation
 • Tencent Hy-MT3-7B Q4_K_M, multilingual, about 5.15 GB. Use this model for English subtitles.
 • SakuraLLM 7B v1.0 IQ4_XS, about 4.25 GB. Japanese to Simplified or Traditional Chinese only. It generates Simplified Chinese first, then converts to Traditional Chinese if selected. Noncommercial use only under CC BY-NC-SA 4.0.
 
-Either Japanese-specific model makes automatic speech detection use Japanese when that model is active. Switch back to multilingual models before choosing a different source language. Original requires only the speech model. Switching models stops the current subtitle job and keeps downloaded models.
+An active Japanese-only model makes Auto use Japanese. Switch back to multilingual models before choosing a different source language. Original requires only the speech model. Switching models stops the current subtitle job and keeps downloaded models.
 
-Model downloads come from Hugging Face and use SHA-256 verification. Once downloaded or imported, models work offline. To import a model pack, extract it, select the matching models, then click Import models. Choose the parent folder containing the matching speech subfolder (turbo, asr or anime). For translation, include Hy-MT3-7B-Q4_K_M.gguf, sakura.gguf or sakura-7b-qwen2.5-v1.0-iq4xs.gguf as appropriate.
+Model downloads come from Hugging Face and use SHA-256 verification. Once downloaded or imported, models work offline. To import a model pack, extract it, select the matching models, then click Import models. Choose the parent folder containing the matching speech subfolder (turbo, asr or anime). Japanese Enhanced requires both turbo and sense. Put model.int8.onnx and tokens.txt in sense. For translation, include Hy-MT3-7B-Q4_K_M.gguf, sakura.gguf or sakura-7b-qwen2.5-v1.0-iq4xs.gguf as appropriate.
 
 The AI assistant requires .NET Framework 4.8 and the Microsoft Visual C++ x64 runtime. The full installer includes a runtime installer. At least 16 GB of RAM is recommended. Kumo processes video, speech and subtitles locally. The translation server uses a local loopback connection and a temporary access key.
 
@@ -144,6 +154,15 @@ If subtitles fall behind, enable Buffer before play and choose Current part, 30,
 Use the tray menu to move subtitles earlier or later in 100 ms steps or reset the offset. Keep the player visible when switching apps. Minimized windows hide subtitles. Use windowed or borderless full screen. Exclusive full screen can obscure the subtitle overlay. If two sets of subtitles appear, turn off other loaded subtitles in MPC-HC.
 
 05  Context and review for Chinese subtitles
+
+For live action with background noise or quick speaker changes, try Japanese Enhanced if Anime Whisper misses lines. Keep the translator unchanged and compare the same passage. The extra pass checks the sound and timing. An ellipsis may mark a partially confirmed line. Even fluent captions can have the wrong meaning.
+
+If Japanese dialogue is hard to follow, set Source to Japanese, then set Target to Original and click Apply. Check what was heard at the same time in the video. If words are missing or wrong, check the audio track and Source, then try another speech model. If the transcript is good, switch back to Chinese and try Natural with Targeted review. Changing the translator can reuse recognition from the same version.
+
+In Natural mode, SakuraLLM can read an unfinished topic and its predicate together. The model may merge turns even when the line count matches. Kumo checks for runs of questions, actions or numbers on the wrong cues. It retries smaller groups while keeping the original times. It also stops excessive repetition early. The original transcript keeps its separate timestamps. With review on, the translator can retry a line when an adjacent action replaces the original one. Japanese and Auto recognition use a new cache after this update. Reopening a video may require fresh recognition. Previous models, settings and exported SRT files are preserved.
+When a seek interrupts a translation, SakuraLLM in Natural mode rechecks the first two displayed lines during backfill. Kumo translates them again if their context has changed. With Targeted review, Playback first and an empty glossary, Kumo may recheck a question at a boundary once the next line is available. If Japanese leaves the person implicit and two readings differ only over “I” or “you”, Kumo can leave that pronoun implicit in Chinese. It may still confuse speakers during overlapping dialogue.
+
+SakuraLLM retains your style and glossary on retries. Kumo checks for swapped label numbers and certain negative verbs translated as affirmative. If the conflict persists, you may see the original Japanese marked with 〔原文〕. Reload subtitles to try again.
 
 Style and review controls apply to Simplified and Traditional Chinese. Natural favors conversational wording. Faithful stays close to the source. Review off shows the first translation. Targeted review checks uncertain lines against nearby dialogue. For Japanese dialogue, Context review (beta) checks who did what, requests, quotations and negation. Retranslate (beta) more often favors a second translation, which can introduce errors. Both beta modes use the selected model and can take longer. Other source languages use the regular Chinese review process.
 
@@ -172,13 +191,14 @@ Models, subtitles, settings, glossary and cache are in %LOCALAPPDATA%\KumoData. 
 08  Troubleshooting
 
 • No subtitles. Check that AI subtitles are enabled in the tray menu, confirm the selected audio track and spoken language, and wait for the buffer to fill. Choose Original to check what the speech model heard. If that transcript is missing lines, try another speech model.
+• To check missed speech, choose Japanese under Source and Original under Target. Try Turbo and Japanese Enhanced at the same playback point. To check the translation, change Target back to Chinese. In Natural mode, SakuraLLM can read an unfinished topic with the rest of its sentence.
 • Quiet dialogue or distracting sounds. Kumo boosts quiet passages for recognition. Anime Whisper also checks clearer stereo or surround center channels for missed speech. This does not change playback audio. Heavy music, noise, accents and overlapping voices can still cause errors. Kumo cannot reliably identify individual speakers.
 • Missing translations. Kumo may temporarily show the original line when translation fails. Reload subtitles from the tray menu to retry affected parts.
 • Model errors. Click Check or repair models. For startup issues, open %LOCALAPPDATA%\KumoData in File Explorer and check startup.log. Use the tray menu to view recent errors before closing Kumo. If the assistant fails, the MPC-HC only shortcut still allows playback.
 
 09  Updates
 
-For Kumo 2.1 through 2.3.6 installed in the default location, close all Kumo windows and run Kumo-2.3.7-Upgrade.exe. For a first installation or Kumo 1.x, use the full installer. The update keeps existing settings, models and saved subtitles.
+For Kumo 2.1 through 2.3.7 installed in the default location, close all Kumo windows and run Kumo-2.3.8-Upgrade.exe. For a first installation or Kumo 1.x, use the full installer. The update keeps existing settings, models and saved subtitles.
 
 Choose Check for updates in the panel or tray menu for available releases. When you confirm, Kumo closes the playback windows it manages and installs the update. A completion dialog shows the installed version. If the update fails, reopen Kumo and try again. Automatic checks at startup are optional. Updates to MPC-HC and major runtime components may require a full installer.
 
@@ -199,6 +219,14 @@ https://huggingface.co/Systran/faster-whisper-small
 Anime Whisper and the quantumcookie INT8 conversion, listed under MIT
 https://huggingface.co/litagin/anime-whisper
 https://huggingface.co/quantumcookie/anime-whisper-ct2-int8
+
+SenseVoiceSmall · Alibaba Group, FunASR / FunAudioLLM
+Copyright (C) [2023-2028] [Alibaba Group]. All rights reserved.
+FunASR Model Open Source License Agreement v1.1
+https://huggingface.co/FunAudioLLM/SenseVoiceSmall
+https://github.com/modelscope/FunASR/blob/main/MODEL_LICENSE
+sherpa-onnx export by csukuangfj (k2-fsa)
+https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17
 
 Hy-MT3
 https://huggingface.co/tencent/Hy-MT3-7B-GGUF

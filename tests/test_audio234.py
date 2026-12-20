@@ -105,7 +105,7 @@ class OriginalPlayback(unittest.TestCase):
         self.load=self.enterContext(patch.object(live,'load_models',return_value=(self.model,None)))
         self.gaps=self.enterContext(patch.object(live,'speech_gaps',return_value=[]))
         stat=self.video.stat()
-        tag=f'{self.video.resolve()}|{stat.st_size}|{stat.st_mtime_ns}|0|ja|turbo'
+        tag=f'{self.video.resolve()}|{stat.st_size}|{stat.st_mtime_ns}|0|ja|turbo|{live.JP_TIMING_REVISION}'
         self.key=hashlib.sha256(tag.encode()).hexdigest()[:16]
         self.subs=self.root/'Subtitles'
         self.job=self.subs/'.cache'/('speech-'+self.key)/'0.asr'

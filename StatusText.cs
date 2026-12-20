@@ -38,6 +38,9 @@ public static class StatusText {
         {"读取音轨","Reading audio track"},
         {"请选择视频内的音轨","Select an audio track in the video."},
         {"无法读取视频时长","Could not read the video duration."},
+        {"加载 Turbo 和 SenseVoiceSmall","Loading Turbo and SenseVoiceSmall"},
+        {"日语增强仅支持日语识别","Japanese Enhanced supports Japanese speech only."},
+        {"请检查日语增强模型","Please check the Japanese Enhanced speech model."},
         {"加载 Anime Whisper 和 Silero VAD v6","Loading Anime Whisper and Silero VAD v6"},
         {"加载 Whisper 和 Silero VAD v6","Loading Whisper and Silero VAD v6"},
         {"复用已识别的对白","Reusing transcript"},
@@ -264,7 +267,7 @@ public static class StatusText {
             if(arrow>=0)return name+Dot+tail.Substring(0,arrow+3)+Language(tail.Substring(arrow+3));
         }
         string head=Field(name);
-        if(head==name&&name!="SakuraLLM 7B"&&name!="Hy-MT3-7B"&&name!="Sakura-7B"&&name!="Anime Whisper")
+        if(head==name&&name!="SakuraLLM 7B"&&name!="Hy-MT3-7B"&&name!="Sakura-7B"&&name!="Anime Whisper"&&name!="SenseVoiceSmall")
             return value;
         var parts=value.Split(new[]{Dot},StringSplitOptions.None);
         parts[0]=head;

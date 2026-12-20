@@ -14,6 +14,9 @@ class StatusTextTests {
         Check(english,StatusText.English(english));
     }
     public static int Main() {
+        Message("加载 Turbo 和 SenseVoiceSmall","Loading Turbo and SenseVoiceSmall");
+        Message("SenseVoiceSmall · 检查本地文件","SenseVoiceSmall · Checking local files");
+        Message("日语增强仅支持日语识别","Japanese Enhanced supports Japanese speech only.");
         Check(null,StatusText.Language(null));
         Check("Auto",StatusText.Language("自动识别"));
         Check("Chinese",StatusText.Language("中文"));

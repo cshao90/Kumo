@@ -148,8 +148,18 @@ _LITOTES=re.compile(r'(?:ないこと[もは]|ないわけ(?:じゃ|では)|な�
 def _qualified_yes(key):
     return bool(_LITOTES.search(key) and not re.search('かもしれ|とは限ら|って言|じゃないか',key))
 
+# Grammatical possibility is independent of the polarity of its predicate.
+# かもしれない is not a negative assertion. Conversely, the 不 in 说不定
+# cannot account for a negative verb before that suffix.
+_JP_MAYBE_END=re.compile(r'(?:の)?かも(?:(?:しれ|知れ)(?:ない|なかった|ません(?:でした)?))?(?:よね|ね|よ|な|わ|ぞ)?$')
+_ZH_MAYBE=re.compile(r'[说說]不[定准準]|[弄搞]不好|[难難][说說]|[没沒]准[儿兒]?|[没沒]準[兒儿]?')
+
 def missed_negative(src,line):
     key=canonical(src)
+    mood=_JP_MAYBE_END.search(key)
+    if mood:
+        key=key[:mood.start()]
+        line=_ZH_MAYBE.sub('',line)
     if not JA_NEG.search(key) or JA_LEXICAL.search(key) or ZH_NEG.search(line) or _qualified_yes(key):return False
     # A rhetorical tag or doubled negative can be affirmative in Chinese.
     return not re.search(r'(?:じゃないか|わけではない|ないこともない|ないといけない|なくちゃいけない)$',key)
@@ -265,6 +275,280 @@ def hy_request(instruction,material,keys):
 SAKURA_SYSTEM=('你是一个轻小说翻译模型，可以流畅通顺地以日本轻小说的风格将日文翻译成简体中文，'
                '并联系上下文正确使用人称代词，不擅自添加原文中没有的代词。')
 
+_JP_HEDGE=re.compile(r'^(?:もしかしたら|もしかすると|ひょっとしたら|ひょっとすると|あるいは|おそらく|たぶん|多分)')
+_JP_TENTATIVE=re.compile(r'(?:かも(?:しれ|知れ|ね|な)|かも$|だろう|でしょう|と思|気がする|はず)')
+_JP_PAUSE=re.compile(r'(?:[…⋯]+|[.．]{2,}|[、,，])\s*$')
+_JP_RESTART=re.compile(r'^(?:はい|ううん|うん|えっ|あっ|いや|じゃあ|そうです[かね]|すみません|何[？?]|ちょっと待|おい|ねえ|あのね)')
+
+def _negative_predicate(src):
+    """Only isolate an unquoted, declarative, negative possibility."""
+    if re.search(r'[?？!！「」『』]|[。].+|ないこと|わけ[でじ]|なく[もは]',src):return ''
+    phrase=src.strip().rstrip('。.')
+    mood=_JP_MAYBE_END.search(phrase)
+    if not mood or not missed_negative(src,''):return ''
+    base=phrase[:mood.start()]
+    base=re.sub(r'^(?:もしかしたら|もしかすると|ひょっとしたら|ひょっとすると|おそらく|たぶん|多分)[…、, ]*','',base)
+    return base+'。' if len(canonical(base))>=4 else ''
+
+# These are clues for choosing between two model readings, never replacement
+# translations. Require an explicit, different verb on the current line and
+# support for the suspect action on a nearby *original*, not a prior draft.
+_ACTIONS=tuple((re.compile(ja),re.compile(zh)) for ja,zh in (
+    (r'食べ|食[うっえわお]|たべ',r'吃|用餐|进食|進食'),
+    (r'飲[むみもめんま]|のんで|のもう',r'(?<![吆叱])喝(?!彩|斥|令)|饮酒|飲酒'),
+    (r'買[ういっえおわ]|買物',r'[买買]|購物|购物'),
+    (r'売[るりっれらろ]',r'[卖賣]|出售'),
+    (r'取[るりっれらろ]',r'拿|取|[夺奪]|[抢搶]|[赢贏]|争|爭|摘|[领領]|[获獲]得'),
+    (r'帰[るりっれらろ]|かえろう',r'回去|回家|回来|回來|[归歸]'),
+    (r'寝[るてよたな]|眠[るりっれらろ]',r'睡|休息|躺下'),
+    (r'起き[るてよたな]|起こ[すしせさ]',r'起床|叫醒|醒[来來]'),
+    (r'待[つちってたと]|まって',r'等候|稍等|等一|等[我你他她着著]|等等'),
+    (r'止め[るてよたな]|やめ[るてよたな]',r'停止|停下|住手|[别別]再|[别別]做|算了'),
+    (r'続[けいく]|つづけ',r'继续|繼續|接着|接著|[继繼]而'),
+    (r'泣[いきくけかこ]',r'哭|流泪|流淚'),
+    (r'笑[いうっえわお]',r'笑'),
+    (r'書[いきくけかこ]',r'[写寫]'),
+    (r'読[みむんめまも]',r'[读讀阅閲閱]|看[书書]'),
+))
+
+def _borrowed_action(src,line,neighbors):
+    if len(src)>38 or re.search(r'[「」『』]|[。？！?!].|たら|なら|って言|(?:と|て)思',src):return
+    own=[zh for jp,zh in _ACTIONS if jp.search(src)]
+    if len(own)!=1 or own[0].search(line):return
+    conflict=[zh for jp,zh in _ACTIONS if zh.search(line) and any(jp.search(s) for s in neighbors)]
+    if conflict:return own[0],conflict
+
+def _sakura_direct_negative(src,line):
+    """Veto a repeated positive verb or a truncated reply after all retries.
+
+    A missing negative character alone is not sufficient. The source must
+    have a directly negated final verb. Allow idioms, questions, obligations,
+    double negatives and Chinese paraphrases without the same action.
+    """
+    if not missed_negative(src,line):return False
+    if (re.search(r'[「」『』?？]|[。！!].|けど|でも|たら|なら|わけ|なく|ないと|なければ|なきゃ|しか|とは限|じゃない|ではない|てはいけ|ちゃいけ',src)
+            or re.search(r'[“”「」?？]|只好|只能|只剩|算了|差点|差點|险些|險些|谁知|誰知|哪能|怎[能麼么]|才怪|要是|如果|[太已]晚',line)):
+        return False
+    key=canonical(src)
+    end=re.search(r'(?:ない|なかった|ません(?:でした)?)(?:ん(?:だ|です)?|です)?(?:よね|よ|ね|な|わ|ぞ|さ)?$',key)
+    if not end:return False
+    stem=key[:end.start()]
+    if not stem or re.search('ない|なかった|ません',stem):return False
+    zh=canonical(line)
+    if re.fullmatch(r'(?:[我你他她您](?:们|們)?)?(?:[还還也就才将將]|已[经經]|正在)',zh):return True
+    for ja,cn in (
+        (r'行[かきけ]',r'去|出[发發]|走'),
+        (r'帰[らりれ]',r'[回归歸]家?|走'),
+        (r'(?<!出)来(?:られ)?',r'[来來]'),
+        (r'見(?:られ)?',r'看|[见見]'),
+        (r'知[らり]',r'知道|[认認][识識]'),
+        (r'届[かき]',r'到|收到'),
+        (r'食べ(?:られ)?',r'吃|用餐'),
+        (r'飲[まみめ]',r'喝|[饮飲]'),
+        (r'読[まみめ]',r'[读讀]|看[书書]'),
+        (r'書[かきけ]',r'[写寫]'),
+        (r'待[たちて]',r'等'),
+        (r'続け(?:られ)?',r'[继繼][续續]'),
+        (r'でき|出来',r'(?:^|[我你他她您也都就])(?:能|会|會|可以)|做得到'),
+    ):
+        if re.search('(?:'+ja+')$',stem):return bool(re.search(cn,zh))
+    return False
+
+def _sakura_id(text):
+    nums=re.findall(r'[0-9]+',unicodedata.normalize('NFKC',text))
+    if len(nums)==1:return nums[0].lstrip('0') or '0'
+
+def _sakura_swapped_ids(source,result,positions):
+    """Find pairs of adjacent, otherwise identical labels with exchanged IDs."""
+    bad=set()
+    ordered=list(source)
+    for a,b in zip(ordered,ordered[1:]):
+        if positions[b]!=positions[a]+1:continue
+        x,y=_sakura_id(source[a]),_sakura_id(source[b])
+        if x is None or y is None or x==y:continue
+        if re.sub('[0-9]+','#',canonical(source[a]))!=re.sub('[0-9]+','#',canonical(source[b])):continue
+        if (_sakura_id(result.get(a,'')),_sakura_id(result.get(b,'')))==(y,x):
+            bad.update((a,b))
+    return bad
+
+_JP_FREQUENCY_ANSWER=re.compile(r'^(?:たまに|時々|ときどき|よく|毎[日週月年]|いつも|ほとんど|あまり|あんまり|めったに)')
+
+def _frequency_reply(text):
+    # A second question or a repeated fragment may be a new turn.
+    if not _JP_FREQUENCY_ANSWER.match(text) or '?' in unicodedata.normalize('NFKC',text):return False
+    stem=canonical(text)
+    return stem!='よく' and not re.search(r'(?:ますか|ですか|でしょうか|だっけ)$',stem)
+
+def _sakura_displaced(source,translations,indices):
+    """Look for a sequence of neighbouring meanings on the wrong cues.
+
+    An enforced output line count alone cannot detect a merged question
+    followed by an invented last line. Use only explicit cues. Never
+    reshuffle text, infer a subject, or penalize an ordinary repeated reply.
+    """
+    if len(indices)<3:return False
+    def anchors(text,japanese):
+        keys={('action',i) for i,pair in enumerate(_ACTIONS) if pair[0 if japanese else 1].search(text)}
+        keys.update(('number',v) for v in re.findall('[0-9]+',unicodedata.normalize('NFKC',text)))
+        if re.search(r'[?？][」』”]*$',text):keys.add('question')
+        if japanese:
+            if re.match(r'^(?:あ[ー〜～]?[、,]?)?(?:はい|そうです|そうだね|ええ[、。]|うん[、。])',text):keys.add('yes')
+            if re.match(r'^(?:いいえ|違う|ううん|いやいや)',text):keys.add('no')
+            if _JP_FREQUENCY_ANSWER.match(text):keys.add('frequency')
+        else:
+            if re.match(r'^(?:啊[～~，、,]?)?(?:是的|好的|对[的呀啊，]|對[的呀啊，]|是啊|是呀|没错|沒錯)',text):keys.add('yes')
+            if re.match(r'^(?:不是|不对|不對|不不|没有|沒有)',text):keys.add('no')
+            if re.search(r'偶[尔爾]|有[时時]|常常|[经經]常|每天|每[週周月年]|一直',text):keys.add('frequency')
+        return keys
+    order=sorted(indices,key=indices.get)
+    src=[anchors(source[k],True) for k in order]
+    dst=[anchors(translations[k],False) for k in order]
+    def adjacent(i,j):
+        return abs(indices[order[i]]-indices[order[j]])==abs(j-i)
+    for step in (1,-1):
+        clues=[]
+        for i,observed in enumerate(dst):
+            j=i+step
+            if not 0<=j<len(src) or not adjacent(i,j):continue
+            if src[i] and src[i]<=observed:continue
+            moved=observed & (src[j]-src[i])
+            if not moved:continue
+            # A shared question mark alone, or a single neighbouring
+            # action, cannot establish the direction of a shift.
+            for prev,earlier in clues:
+                if i-prev>3 or not adjacent(i,prev):continue
+                both=moved|earlier
+                if len(both)>=2 and any(isinstance(v,tuple) for v in both):return True
+            clues.append((i,moved))
+        if (len(clues)>=2 and any(not canonical(translations[k]) or
+                re.search('[ぁ-ゖァ-ヺ]',translations[k]) for k in order)):return True
+    return False
+
+
+def _sakura_groups(source,positions):
+    """Break an unusable batch near its middle, keeping question/answer pairs."""
+    keys=list(source)
+    if len(keys)<=1:return [keys]
+    breaks=[i for i in range(1,len(keys)) if positions[keys[i]]>positions[keys[i-1]]+1]
+    if breaks:
+        return [keys[a:b] for a,b in zip([0]+breaks,breaks+[len(keys)])]
+    def cost(i):
+        before,after=keys[i-1:i+1]
+        question=bool(re.search(r'(?:[?？]|ますか|ですか|でしょうか)[」』]*$',source[before]))
+        reply=bool(re.match(r'^(?:はい|ええ|いいえ|うん|ううん|そうです|そうだね|いや)',source[after]))
+        distance=abs(2*i-len(keys))
+        return (distance+5*question+2*reply,distance,i)
+    pos=min(range(1,len(keys)),key=cost)
+    return [keys[:pos],keys[pos:]]
+
+
+def _sakura_fragments(rows):
+    """Reattach grammatical fragments on the translation timeline only."""
+    out=[]
+    for i,(a,b,text) in enumerate(rows):
+        if out:
+            x,y,prior=out[-1]
+            gap=round(a-y,3)
+            joined=prior+text
+            if (0<=gap<=.18 and b-a<=.65 and b-x<=4.2
+                    and text in ('でした','でした。','でしたね','でしたよ','でしょうか？','でしょうか?')
+                    and prior.endswith('ません') and len(prior)>=4):
+                out[-1]=[x,b,joined]
+                continue
+            if (0<=gap<=.10 and b-x<=1.3 and y-x<=.40 and
+                    re.fullmatch(r'(?:なに|なんで|なぜ|どこ|だれ|どうして)[?？]',joined)):
+                out[-1]=[x,b,joined]
+                continue
+            # One syllable can be left at the end of the previous pause.
+            # Do not display the joined utterance throughout that pause.
+            if (prior=='も' and y-x<=.40 and 0<=gap<=3. and
+                    text.startswith(('しかしたら','しかすると'))):
+                out[-1]=[a if gap>.48 else x,b,joined]
+                continue
+            # Postposed frequency adverb. Require both a close question
+            # and a separate answer about frequency. Never join the answer.
+            # A single short pause can vary by several alignment frames
+            # between decoders. The explicit response is still required.
+            if (text in ('よく','よく？','よく?') and 0<=gap<=.36 and round(b-a,3)<=.52
+                    and 'よく' not in prior and round(b-x,3)<=3.6 and i+1<len(rows) and 0<=round(rows[i+1][0]-b,3)<=.85
+                    and _frequency_reply(rows[i+1][2])):
+                topic=re.fullmatch(r'([^?!？。！、「」]{1,9}(?:は|には|では))([^?!？。！、「」]{1,12}(?:の|ますか))[?？]',prior)
+                if topic:
+                    out[-1]=[x,b,topic[1]+'よく'+topic[2]+prior[-1]]
+                    continue
+        out.append([a,b,text])
+    return out
+
+def sakura_clauses(rows):
+    """Read dependency-bound fragments together before dividing the live draft.
+
+    Novel translation has no cue aligner. A dangling topic on a forced
+    line of its own often results in a new pronoun on the next line. Only
+    join an unfinished grammatical dependency, never a plain short answer.
+    The original ASR rows stay untouched.
+    """
+    def phrase(text):
+        return _JP_PAUSE.sub('',text).strip()
+    def topic(at,hedge):
+        raw=rows[at][2]
+        key=phrase(raw)
+        intro=_JP_HEDGE.match(key)
+        # A word-timestamp model need not print an ellipsis. For a bare
+        # topic, require both a preceding hedge and its matching ending.
+        if not _JP_PAUSE.search(raw):
+            if not (hedge or intro) or at+1>=len(rows):return False
+            if rows[at+1][0]-rows[at][1]>.36 or not _JP_TENTATIVE.search(rows[at+1][2]):return False
+        if intro:key=key[intro.end():].lstrip('、, ')
+        return bool(re.fullmatch(r'[^。？！?!「」『』、,]{2,18}(?:には|とは|では|は|が|を)',key)
+                    and not re.search(r'(?:それ|これ|あれ|では|です|ます|ました|けど|だれ|誰|あなた|君|お前|次|今度|他|ほか)[はが]$',key))
+    def nearby(first,last):
+        part=rows[first:last+1]
+        if part[-1][1]-part[0][0]>5.2 or sum(len(r[2]) for r in part)>38:return False
+        if any(not 0<=b[0]-a[1]<=.8 for a,b in zip(part,part[1:])):return False
+        return all(not re.search(r'[?？!！「」『』]|[。].+',r[2]) for r in part)
+    rows=_sakura_fragments(rows)
+    result=[]
+    i=0
+    while i<len(rows):
+        first=rows[i][2]
+        hedge=bool(_JP_HEDGE.fullmatch(phrase(first)))
+        j=i+int(hedge)
+        has_topic=j<len(rows) and topic(j,hedge)
+        if has_topic:j+=1
+        if i<j<len(rows) and nearby(i,j):
+            last=rows[j][2]
+            if (not _JP_RESTART.search(last) and len(canonical(last))>=4
+                and (not hedge or _JP_TENTATIVE.search(last))
+                and (not has_topic or not re.match(r'^(?:私|僕|俺|彼女?|あなた|お前|自分|あの人|[一-龯]{1,4}さん)[はが]',last))):
+                # Keep the speaker's pauses. They help the translation model
+                # distinguish a suspended topic from a complete assertion.
+                prefix=(first if _JP_PAUSE.search(first) else first+'、') if hedge else ''
+                if has_topic:prefix+=rows[j-1][2]
+                result.append([rows[i][0],rows[j][1],prefix+last])
+                i=j+1
+                continue
+        result.append(rows[i])
+        i+=1
+    return result
+
+def _sakura_frequency(turns):
+    """Resolve a spoken afterthought using the next speaker's answer.
+
+    Keep the dialogue in Japanese, with one turn per line. The ordinary
+    topic marker can also refer to an item or time, so require a physical
+    location, an activity and an explicit answer about frequency.
+    """
+    result=turns[:]
+    for i,reply in enumerate(turns[1:]):
+        if not _frequency_reply(reply):continue
+        parts=re.fullmatch(r'(ここ|そこ|あそこ)(?:では|は)[…、]*'
+                           r'(よく)?(飲む|食べる|会う|遊ぶ|働く|練習する|休む|買い物する|勉強する)'
+                           r'(の|んですか|のですか)(?:[、,，](よく))?([？?])',turns[i])
+        if not parts or bool(parts[2])==bool(parts[5]):continue
+        result[i]='よく'+parts[1]+'で'+parts[3]+parts[4]+parts[6]
+        result[i+1]=re.sub(r'^(たまに|ときどき|時々)(?=[一-鿿ァ-ヶ])',r'\1、',reply)
+    return result
+
 def sakura_request(material,keys):
     def clean(text):
         return ' '.join(text.split()).replace('<','＜').replace('>','＞')
@@ -295,13 +579,26 @@ def sakura_request(material,keys):
         turns=[clean(x) for x in batch[start:end+1]]
         indices=[places[k]-start for k in keys]
     if not final:
-        prior=clean(before)[-80:]
-        following=clean(after)[:80]
-        if prior and prior!=turns[0]:
-            turns.insert(0,prior)
-            indices=[i+1 for i in indices]
+        # The grammar treats one line as one speaker turn. Flattening all
+        # five upcoming turns into one line can shift meanings between cues.
+        prior=clean(before.strip().split('\n')[-1])[-80:]
+        following=clean(after.strip().split('\n')[0])[:80]
+        previous=[prior] if prior and prior!=turns[0] else []
+        # An immediately repeated question alone carries no information
+        # about its referent. Include the preceding *source* turn as well
+        # for short deictic questions.
+        context=material.get('上文原句') or []
+        if (not review and not material.get('前文') and material.get('风格')=='natural'
+                and len(context)>=2 and len(keys)<=4 and not material.get('指定译名')
+                and re.fullmatch(r'(?:こっち|そっち|あっち|こちら|そちら|あちら|ここ|そこ|あそこ)[はも]?[?？]',turns[0])):
+            previous=[clean(v)[-60:] for v in context[-2:] if v.strip()]
+        if previous:
+            turns=previous+turns
+            indices=[i+len(previous) for i in indices]
         if following and following!=turns[-1]:turns.append(following)
     if not all(turns):raise CutOff({})
+    if not review and material.get('风格')=='natural' and not material.get('指定译名'):
+        turns=_sakura_frequency(turns)
     terms=[]
     for row in material.get('指定译名','').splitlines():
         pair=re.split(r'\s*(?:->|→|＝|=)\s*',row,maxsplit=1)
@@ -316,10 +613,14 @@ def sakura_request(material,keys):
         system+='这是影视对白。先通读前后问答，用日常中文表达说话人的意思。保留语气和称呼，逐行对应，不加剧情。'
     elif material.get('风格')=='faithful':
         system+='忠实保留原句措辞、称呼、语气和省略，每行对应一个原句。'
+    # A rapid exchange may contain ten turns but only thirty characters.
+    # Budget for its actual text. A line loop otherwise ties up the worker
+    # for the full token budget of a page of dialogue.
+    budget=max(96,32+8*len(turns)+3*sum(map(len,turns)))
     body={'messages':[{'role':'system','content':system},
                       {'role':'user','content':prefix+'\n'.join(turns)}],
           'temperature':.1,'top_p':.3,'repeat_penalty':1.0,'seed':42,
-          'max_tokens':min(1408,96+96*len(turns)),'stream':True,'grammar':rule}
+          'max_tokens':min(1408,96+96*len(turns),budget),'stream':True,'grammar':rule}
     if review:body['frequency_penalty']=.15
     return body,len(turns),dict(zip(keys,indices))
 
@@ -327,6 +628,12 @@ def sakura_result(text,count,indices):
     rows=text.strip('\r\n').splitlines()
     if len(rows)!=count or not all(x.strip() for x in rows):raise CutOff({})
     return {k:rows[i].strip() for k,i in indices.items()}
+
+def _sakura_overrun(line,limit):
+    # Check the current line only. Repeated short answers can be real
+    # dialogue. Never assign an incomplete batch to subtitle timestamps.
+    if len(line)>limit:return True
+    return len(line)>=22 and bool(re.search(r'(.{1,16}?)\1{7}$',line[-128:]))
 
 
 def japanese_greeting(line,target):
@@ -353,6 +660,103 @@ def polish_japanese(src,value,target='zh'):
             and re.fullmatch(r'(?:让我们让|讓我們讓)[^，。！？]+吧[。！!]?',value)):
         return value[3:]
     return value
+
+def _implied_object(src):
+    """An adverb and a destination without an explicit object."""
+    return ('を' not in src and not re.search(r'[「」『』、,，]|[?!？！。].|ない|ぬ$|なかった|ません|なく|ずに|なきゃ|だめ|駄目|禁止|[0-9０-９]',src) and
+        re.fullmatch(r'(?:(?:もっと|もう少し|ちょっと|ゆっくり|すぐ|そのまま|そっと|ちゃんと|奥深く|少しずつ|一気に)){0,3}'
+                     r'(?:[^はがもをにでへと]{1,8}の)?(?:ここ|そこ|あそこ|こっち|そっち|あっち|中|奥|底|横|上|隅|手前|下|後ろ|前)'
+                     r'(?:まで|に|へ)(?:入れ|いれ|置い|置く|戻し|戻す|しまっ|しまう|運ん|出し|出す|押し込|詰め)'
+                     r'(?:[ぁ-んー]{0,9}|込[ぁ-んー]{0,5})',canonical(src)))
+
+def _sakura_gesture(src,draft):
+    """A stranded comparative has lost the speaker's demonstrative.
+
+    Supply two independent lexical hints on a retry. Never supply the
+    gestured object, the type of action, a direction, a pronoun or a name.
+    """
+    if not re.fullmatch(r'(?:应该|應該|还|還|要|得|再|更|需要|應當|应当){1,5}[…。.！!]*',draft):return
+    pair=re.fullmatch(r'(もっと|もう少し|もうちょっと)[、, ]?'
+                      r'(こう|[こそあ]んな(?:ふう|風)に)[…。！!]*',src)
+    if not pair:return
+    degree,gesture=pair.groups()
+    more='再来一点' if degree=='もっと' else '再多一点'
+    how='像这样' if gesture.startswith('こ') else '像那样'
+    return degree+'->'+more+'\n'+gesture+'->'+how,how
+
+def _sakura_gesture_reading(alt,how):
+    # A retry must account for *both* words and no invented action.
+    match=re.fullmatch(r'(再(?:[来來多])?一?[点點][儿兒]?)[，,、 ]?'
+                       r'(像[这這那][样樣])([。！!…]*)',alt)
+    if not match or match[2].translate(str.maketrans('這樣','这样'))!=how:return
+    return match[1]+'，'+match[2]+(match[3] or '。')
+
+def _sakura_refusal(src,draft,before,after):
+    """Restore willingness only in an unambiguous continue/refuse/stop exchange."""
+    if not re.fullmatch(r'[…。]*(?:もう[、, ]?)?(?:(?:嫌|いや|イヤ)(?:です|だ|なんです|だよ|だって)?|やです)[。!！…]*',src):
+        return draft
+    reading=re.fullmatch(r'(我)?(?:不行了?|做不到了?|办不到了?|辦不到了?|没力气了|沒力氣了|不能(?:再)?[继繼][续續]了?)([。!！…]*)',draft)
+    if not reading or not before or not after:return draft
+    # A real statement about ability or a different speaker cannot supply
+    # this distinction. Require a positive imperative and a request to stop.
+    if not re.fullmatch(r'(?:もう|ほら|そのまま|さあ|もっと|じゃあ|早く|、|[ …])*(?:続|つづ)け(?:ろ|て|なさい)(?:よ|ください|ね)?[。!！…]*',before[-1]):
+        return draft
+    k=int(bool(re.fullmatch(r'(?:ん|え|なに|何)[?？]',after[0])))
+    if k>=len(after) or not re.fullmatch(r'(?:もう[、, ]?)?(?:やめ|止め|辞め)(?:てもいい(?:ですか|かな)?|ていい(?:ですか|かな)?|たい(?:です)?|てください)[。!！?？…]*',after[k]):
+        return draft
+    return (reading[1] or '')+'不想继续了'+(reading[2] or '。')
+
+
+def _sakura_answer_adverb(src,draft,before,after):
+    """A clipped adverb between two copies of the same spoken question.
+
+    Only carry a speech verb back from a nearby explicit request. A
+    single question, a prohibition or an unrelated reply cannot supply it.
+    """
+    if (src.strip('…。!！ ') not in ('ちゃんと','きちんと','はっきり','ハッキリ','しっかり')
+            or not re.fullmatch(r'(?:好好|认真|認真|清楚|清清楚楚|仔细|仔細)地?[…。！!]*',draft)):
+        return draft
+    for i,q in enumerate(after[:2]):
+        if not q.endswith(('?','？')) or len(canonical(q))<4:continue
+        seen=False
+        for prev in reversed(before[-4:]):
+            if prev.endswith(('?','？')) and canonical(prev)==canonical(q):
+                seen=True
+                break
+            if canonical(prev) not in ('うん','ええ','はい','な','ね','ん','ほら'):break
+        if not seen:continue
+        if any(canonical(s) not in ('いや','うん','ええ','いいえ','はい','いえ','ううん') for s in after[:i]):continue
+        if len(after)<=i+1:continue
+        verb=re.fullmatch(r'(?:ちゃんと|きちんと|はっきり)?(?:言(?:って|わないと)|'
+                          r'話(?:して|さないと)|答(?:えて|えないと))(?:ください|よ|ね)?[…!！。]*',after[i+1])
+        if verb:
+            return '说清楚点。' if '清' in draft or 'っきり' in src or 'ッキリ' in src else '好好说。'
+    return draft
+
+
+def _sakura_spoken(src,line,context=''):
+    if not line or RAW in line:return line
+    # A transliterated name cannot be matched by comparing kanji. Keep the
+    # model's spelling and omit an unsupported gendered title only for
+    # one named contact, where both sides have a single possible referent.
+    if (src.count('さん')==1 and re.search(r'[ァ-ヶー]{2,12}さん',src)
+            and not re.search(r'[「」『』“”]|先生|嬢|[男女父母兄姉妹弟夫妻娘息]|彼|かれし|かのじょ|おば|おじ|ママ|パパ|ちゃん|くん|様',src+' '+context)
+            and len(re.findall(r'先生|小姐|女士',line))==1):
+        line=re.sub(r'((?:通过|通過|透[过過]|认识|認識|托|靠|跟|和|因[为為])[一-鿿·]{2,6}?)(?:先生|小姐|女士)(?=[一-鿿，,。！？?!…]|$)',r'\1',line)
+    if _implied_object(src) and not re.search(r'[「」“”『』不没沒别別未勿甭莫禁0-9０-９]',line):
+        # Some model variants supply an object of their own. Preserve
+        # the direction, verb and place. Avoid rewriting a name, number,
+        # negative, explicit pronoun or quoted mention.
+        obj=re.fullmatch(r'([^，。；！？把将將]{0,12})(?:把|将|將)([一-鿿]{1,7}?)'
+                         r'((?:放|塞|送|推|搬|伸|插|挪|退|扔|装|裝|移|拎|拿|丢|丟)(?:回|到|进|進|出|去|上|下|入|往|向).+)',line)
+        if (obj and not re.search(r'[你我他她它您们們一二三四五六七八九十百个個两兩零]|小姐|先生|孩子|名字|老师|老師|女士|大人',obj[2])
+                and obj[2] not in src):
+            line=obj[1]+obj[3]
+    if ('」' in line and '「' not in line and not re.search(r'[「」『』]',src)):
+        line=re.sub(r'」$','',line)
+    if line.endswith(('、',',','，')) and len(canonical(line))>=2:
+        line=line[:-1].rstrip()
+    return line
 
 def neutral_details(src,value,context,target):
     # Japanese さん and omitted subjects do not tell us gender. Only
@@ -432,6 +836,13 @@ def spoken_zh(src,text,lang,target):
     """Repair narrow translationese patterns only with source-side evidence."""
     if lang!='ja' or target not in ('zh','zh-Hant') or RAW in text:return text
     phrase=canonical(src)
+    # Japanese final length marks aren't Chinese punctuation. Preserve a
+    # question or exclamation when an ASR stretch survived translation.
+    if re.search(r'[ー～〜]+[。？?!！]*$',src):
+        text=re.sub(r'(?<=[一-鿿])[ー]+(?=[。？?!！]*$)','',text)
+    if _JP_MAYBE_END.search(phrase) and src.count('…')>=2:
+        text=re.sub(r'^(或[许許]|也[许許]|可能|[说說]不定)…+',r'\1，',text)
+        text=re.sub(r'(?<=[一-鿿])…+(?=(?:[并並]不|并没|並沒|根本[没沒不]|却|卻))','',text)
     # 居て (stay) and 行って (go) can both be transcribed as いて.
     # Only complete the missing verb for an explicit stay + duration.
     if re.fullmatch(r'(?:じゃあ?|それなら|なら)?(?:もう少し|もうちょっと|しばらく)(?:ここ|そこ)に(?:い|居)て(?:ね|よ|ください)?',phrase):
@@ -2046,6 +2457,7 @@ _JA_SECOND_RE=re.compile(_JA_SECOND)
 class Translator:
     mt='hy'
     style='natural'
+    action_check=True
     def __init__(self,folder,threads,cancel=lambda:False,mt='hy'):
         if mt not in ('hy','sakura'):raise ValueError('不支持的翻译模型')
         self.mt=mt
@@ -2205,7 +2617,12 @@ class Translator:
         self.start()
         if self.cancel():raise Jumped()
         sakura=self.mt=='sakura'
-        if sakura:body,count,indices=sakura_request(material,keys)
+        if sakura:
+            body,count,indices=sakura_request(material,keys)
+            source=material.get('待译') or material['原句']
+            limits={line:max(48,len(source[k])*3+12) for k,line in indices.items()}
+            current=0
+            pending=''
         else:body=hy_request(instruction,material,keys)
         req=urllib.request.Request(self.url+'/v1/chat/completions',json.dumps(body).encode(),
                 {'Content-Type':'application/json','Authorization':'Bearer '+self.key})
@@ -2226,7 +2643,16 @@ class Translator:
                             if sakura:raise CutOff({})
                         choices=event.get('choices')
                         if choices and sakura and choices[0].get('finish_reason')=='length':raise CutOff({})
-                        if choices:text+=choices[0]['delta'].get('content') or ''
+                        if choices:
+                            delta=choices[0]['delta'].get('content') or ''
+                            if sakura and delta:
+                                for index,part in enumerate(delta.split('\n')):
+                                    if index:
+                                        current+=1
+                                        pending=''
+                                    pending+=part
+                                    if _sakura_overrun(pending,limits.get(current,256)):raise CutOff({})
+                            text+=delta
                     except CutOff:raise
                     except (ValueError,KeyError,TypeError,AttributeError):
                         break
@@ -2245,7 +2671,9 @@ class Translator:
             if not finished:
                 if self.cuda_active:raise TranslationDisconnected('')
                 raise CutOff({})
-            return sakura_result(text,count,indices)
+            result=sakura_result(text,count,indices)
+            if _sakura_displaced(source,result,indices):raise CutOff({})
+            return result
         if self.cuda_active and not finished:
             try:return parse_reply(text,keys)
             except CutOff:raise TranslationDisconnected(text) from None
@@ -2576,6 +3004,7 @@ class Translator:
                 evidence=' '.join([*material['上文原句'],material['前文'],*batch,material['下文线索']])
             if terms.strip():material['指定译名']=terms[:400]
             if self.mt=='sakura':
+                material['下文线索']='\n'.join((lines[start+8:start+13]+after.splitlines())[:5]).strip()[:240]
                 material['风格']=self.style
                 material['位置']={k:pos for k,pos in zip(mapping,positions)}
             if report:report(('SakuraLLM 7B' if self.mt=='sakura' else 'Hy-MT3-7B')+' · '+lang+' → '+name)
@@ -2607,23 +3036,33 @@ class Translator:
                     if (INTRO.match(src) and re.search('好久不[见見]|久[违違]了',value)
                             and not re.search('久し|ひさし|しばらく',src)):return True
                 return bad_line(target,src,value) or unsupported_outro(target,lang,src,value)
+            swapped=_sakura_swapped_ids(mapping,obj,material['位置']) if self.mt=='sakura' else set()
             suspect={k:src for k,src in mapping.items()
-                     if invalid(src,obj.get(k,'')) or echo(k,obj.get(k,''))
+                     if k in swapped or invalid(src,obj.get(k,'')) or echo(k,obj.get(k,''))
                      or (source_context and check_meaning(src,obj.get(k,'')))}
             if suspect:
                 if report:report('复核疑难译文')
-                def repair(part):
+                # A malformed or displaced unnumbered batch has no safe
+                # prefix. Retry bounded groups without the outer turns.
+                # A repeated failure always reduces the remaining group.
+                def smaller(part):
+                    for group in _sakura_groups(part,material['位置']):
+                        repair({k:part[k] for k in group},isolated=True)
+                def repair(part,isolated=False):
                     if getattr(self,'cancel',lambda:False)():raise Jumped()
                     clues=(material['前文']+' '+material['下文线索'])[:150]
                     info={'场景':clues,'原句':part,'指定译名':terms[:400]}
                     if source_context:
                         info={'原句':part,'前文':material['上文原句']+[material['前文']],
                               '本段原句顺序':batch,'下文':material['下文线索'],'指定译名':terms[:400]}
-                        if self.mt=='sakura':info['位置']=material['位置']
+                        if self.mt=='sakura':info.update({'位置':material['位置'],'风格':self.style})
                         if any(missed_negative(src,obj.get(k,'')) for k,src in part.items()):
                             info['语气核对']='保留否定或禁止的意思，不要翻成肯定或命令对方去做。'
                         if any('まだ' in src and 'ない' in src for src in part.values()):
                             info['时态核对']='根据问句和后续回应区分「まだ＋意志动词ない」的暂时不做（还不…），与「まだ…ていない」的尚未完成（还没…）。'
+                    if isolated:
+                        info={'待译':part,'风格':self.style}
+                        if terms.strip():info['指定译名']=terms[:400]
                     if target=='ja':info={'文脈':clues,'翻訳するセリフ':part,'用語':terms[:400]}
                     try:
                         obj.update(self.ask(review,info,list(part)))
@@ -2635,6 +3074,9 @@ class Translator:
                     if not left:return
                     if len(part)>1:
                         if report:report('正在分批补译未完成的对白')
+                        if self.mt=='sakura':
+                            smaller({k:part[k] for k in left})
+                            return
                         half=max(1,len(left)//2)
                         for group in (left[:half],left[half:]):
                             if group:repair({k:part[k] for k in group})
@@ -2644,31 +3086,85 @@ class Translator:
                         # affected segment on next playback, never a broken JSON string.
                         obj[k]=RAW+part[k]
                         if report:report('个别句子暂用原文，继续处理后续对白')
-                repair(suspect)
+                if self.mt=='sakura' and len(suspect)>1 and not obj:
+                    smaller(suspect)
+                else:repair(suspect)
+                if self.mt=='sakura':
+                    swapped.update(_sakura_swapped_ids(mapping,obj,material['位置']))
+            def wrong_id(k,line):
+                return k in swapped and _sakura_id(line) not in (None,_sakura_id(mapping[k]))
+            action_retry=(self.mt=='sakura' and self.style=='natural' and self.action_check and not terms.strip())
+            gesture_retry=self.mt=='sakura' and self.style=='natural' and not terms.strip()
             for k,i in zip(mapping,positions):
                 value=obj[k]
                 # A corrected preceding line can create an echo.
-                if not value.startswith(RAW) and (k in suspect or echo(k,value)):
-                    if (echo(k,value) or invalid(mapping[k],value)
+                if not value.startswith(RAW) and (k in suspect or k in swapped or echo(k,value)):
+                    if (echo(k,value) or invalid(mapping[k],value) or wrong_id(k,value)
                             or (source_context and missed_negative(mapping[k],value))):
                         # No generated scene or preceding translations in the final retry.
+                        predicate=(_negative_predicate(mapping[k]) if self.mt=='sakura'
+                                   and not terms.strip() and missed_negative(mapping[k],value) else '')
                         try:
-                            retry={'原句':{k:mapping[k]},'前一句':batch[i-1] if i else (material['前文'] or (prior[-1][0] if prior else ''))[-80:],
+                            retry={'原句':{k:predicate or mapping[k]},'前一句':batch[i-1] if i else (material['前文'] or (prior[-1][0] if prior else ''))[-80:],
                                    '后一句':batch[i+1] if i+1<len(batch) else material['下文线索'][:80],
                                    '指定译名':terms[:400]}
+                            if self.mt=='sakura':retry['风格']=self.style
                             value=self.ask(review+' 仅译原句，不重复邻句，不补写细节。',retry,[k])[k]
+                            if predicate and value and not re.search(r'也[许許]|或[许許]|可能|大概|未必|恐怕',value) and not _ZH_MAYBE.search(value):
+                                value=('也許' if target=='zh-Hant' else '也许')+value
                         except RETRY:
                             value=''
-                    if (invalid(mapping[k],value) or echo(k,value) or
+                    if (invalid(mapping[k],value) or echo(k,value) or wrong_id(k,value) or
                         (source_context and missed_negative(mapping[k],value)
-                         and re.search('ないで(?:ください|ね)?$',canonical(mapping[k])))):
+                         and (re.search('ないで(?:ください|ね)?$',canonical(mapping[k]))
+                              or self.mt=='sakura' and (_negative_predicate(mapping[k])
+                                  or _sakura_direct_negative(mapping[k],value))))):
                         value=RAW+mapping[k]
                     obj[k]=value
+                if action_retry and value and RAW not in value and k not in suspect:
+                    # An unrelated action from a nearby speaker can take over
+                    # a perfectly fluent line. Ask for this source by itself,
+                    # once per batch at most. Retain the first reading unless
+                    # the new one accounts for the verb and removes the leak.
+                    neighbors=([x for x,_ in prior[-2:]]+batch[:i])[-2:]
+                    neighbors+=(batch[i+1:]+material['下文线索'].splitlines())[:2]
+                    clash=_borrowed_action(mapping[k],value,neighbors)
+                    if clash:
+                        action_retry=False
+                        if getattr(self,'cancel',lambda:False)():raise Jumped()
+                        try:
+                            single={'原句':{k:mapping[k]},'前一句':'','后一句':'','风格':self.style}
+                            alt=self.ask(review,single,[k])[k]
+                        except RETRY:
+                            alt=''
+                        expected,borrowed=clash
+                        if (alt and RAW not in alt and expected.search(alt)
+                            and not any(p.search(alt) for p in borrowed)
+                            and not (echo(k,alt) or invalid(mapping[k],alt) or check_meaning(mapping[k],alt))
+                            and re.findall(r'[0-9]+|[A-Za-z]+',value)==re.findall(r'[0-9]+|[A-Za-z]+',alt)
+                            and len(alt)<=max(14,len(value)*2)):
+                            value=obj[k]=alt
                 if source_context:
                     value=polish_japanese(mapping[k],value,target)
                     if not terms.strip():value=neutral_details(mapping[k],value,evidence,target)
                     if self.style=='natural' and not terms.strip():
                         value=spoken_zh(mapping[k],value,lang,target)
+                        if self.mt=='sakura':
+                            value=_sakura_spoken(mapping[k],value,evidence)
+                            if gesture_retry and RAW not in value:
+                                hint=_sakura_gesture(mapping[k],value)
+                                if hint:
+                                    gesture_retry=False
+                                    if getattr(self,'cancel',lambda:False)():raise Jumped()
+                                    req={'待译':{k:mapping[k]},'风格':self.style,'指定译名':hint[0]}
+                                    try:alternative=self.ask(review,req,[k])[k]
+                                    except RETRY:alternative=''
+                                    value=_sakura_gesture_reading(alternative,hint[1]) or value
+                            if RAW not in value and len(value)<=12:
+                                left=(material['上文原句']+material['前文'].splitlines()+batch[:i])[-4:]
+                                right=(batch[i+1:]+material['下文线索'].splitlines())[:3]
+                                value=_sakura_answer_adverb(mapping[k],value,left,right)
+                                value=_sakura_refusal(mapping[k],value,left,right)
                 batch_output[i]=normalize(value) if chinese and hasattr(self,"converter") and RAW not in value else value
             result.extend(batch_output)
         if source_context and not terms.strip():reconcile_corrections(lines,result)

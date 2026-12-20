@@ -38,6 +38,15 @@ class UiTests {
             Check(Host.TargetCode(map,"Original")=="original","Original");
             Check(Host.TargetCode(map,"原文")=="original","原文");
             Check(Host.TargetCode(map,"Fictional")==null,"custom");
+            foreach(bool english in new[]{true,false})
+                foreach(string speech in Host.SpeechModels)
+                    foreach(string translation in Host.Translators)
+                        foreach(bool original in new[]{true,false}){
+                            string prompt=SubtitlePanel.ImportDescription(speech,translation,original,english);
+                            Check(speech=="duo"?prompt.Contains("turbo")&&prompt.Contains("sense")&&!prompt.Contains("duo"):
+                                prompt.Contains(speech)&&!prompt.Contains("sense"),"import directories "+speech);
+                            Check(original?!prompt.Contains(".gguf"):prompt.Contains(Host.TranslationFile(translation)),"import translator "+translation);
+                        }
             Console.WriteLine("PASS interface preference and language codes: "+count+" checks");
         }finally{if(Directory.Exists(root))Directory.Delete(root,true);}
     }

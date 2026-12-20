@@ -1,0 +1,265 @@
+﻿Kumo 2.3.8  ·  Windows x64  ·  离线字幕测试 / Offline subtitle tests
+
+测试设计 / Test design
+从 4 个真实音源截取 8 段日语音频，每段 36 秒。先听音标记语义点，6 段用于调试，另 2 段在规则定稿后单独评分。
+未用这些录音训练模型或更新权重。公开材料仅包含汇总结果。样本很小，无法据此推断所有影片的准确率。
+由同一个 AI 评估者按时间和语义对照日文识别及中文成品，完整保留计 1，部分保留计 0.5，错误和漏掉计 0，再换算为百分制。
+这些分数反映语义覆盖情况，没有做人工双盲评审或逐字错误率统计。相同的时间轴与文字只评一次。
+右侧四列分解中文分。“2.3.8 Sakura on 2.3.7”固定旧版识别结果，只替换翻译流程。
+测试选择日语、简体中文、自然意译和重点审校。所有语音和翻译推理都在测试机本地进行。
+
+Eight 36-second Japanese audio excerpts from four sources. Meaning units were marked by listening before scoring.
+Six clips were used for development. Two were scored separately after the rules were frozen.
+No model training or weight changes. Published results are aggregate only. The sample does not predict accuracy for all media.
+One AI evaluator compared the time-aligned Japanese transcript and Chinese output with the same intended meanings.
+Identical outputs with identical timing share a rating. There was no independent human panel or word error rate calculation.
+A complete match earns 1 point, a partial match 0.5 and a wrong or absent meaning 0. Scores are normalized to 100.
+The last four columns refer to Chinese. “2.3.8 Sakura on 2.3.7” keeps the earlier transcript unchanged to isolate translation effects.
+Japanese to Simplified Chinese, Natural style and Targeted review. All inference was local.
+Anime = Anime Whisper. Turbo = Whisper Large v3 Turbo. Enhanced = Japanese Enhanced (Turbo + SenseVoiceSmall).
+Sakura = SakuraLLM 7B. Hy-MT3 = Hy-MT3-7B.
+
+全部 64 个语义点 / All 64 meaning units
+                             日文分   中文分     全对  部分  错误  漏掉
+                                ASR       ZH     Full  Part Wrong  Miss
+2.3.7 Anime + Sakura           40.6     34.4       20     4    20    20
+2.3.8 Sakura on 2.3.7 Anime    40.6     39.8       24     3    17    20
+2.3.8 Anime + Sakura           50.0     51.6       31     4    12    17
+2.3.7 Turbo + Sakura           53.1     47.7       28     5    16    15
+2.3.8 Sakura on 2.3.7 Turbo    53.1     49.2       30     3    16    15
+2.3.8 Turbo + Sakura           68.8     69.5       43     3     8    10
+2.3.8 Enhanced + Sakura        77.3     77.3       47     5     7     5
+2.3.8 Anime + Hy-MT3           50.0     48.4       29     4    14    17
+2.3.8 Turbo + Hy-MT3           68.8     67.2       41     4     9    10
+2.3.8 Enhanced + Hy-MT3        77.3     73.4       43     8     8     5
+
+留出验证 15 个语义点 / Held-out check, 15 units
+                             日文分   中文分     全对  部分  错误  漏掉
+                                ASR       ZH     Full  Part Wrong  Miss
+2.3.7 Anime + Sakura           50.0     46.7        6     2     4     3
+2.3.8 Sakura on 2.3.7 Anime    50.0     50.0        7     1     4     3
+2.3.8 Anime + Sakura           50.0     50.0        7     1     4     3
+2.3.7 Turbo + Sakura           50.0     46.7        7     0     5     3
+2.3.8 Sakura on 2.3.7 Turbo    50.0     43.3        6     1     5     3
+2.3.8 Turbo + Sakura           53.3     50.0        7     1     5     2
+2.3.8 Enhanced + Sakura        53.3     50.0        7     1     5     2
+2.3.8 Anime + Hy-MT3           50.0     50.0        7     1     4     3
+2.3.8 Turbo + Hy-MT3           53.3     53.3        8     0     5     2
+2.3.8 Enhanced + Hy-MT3        53.3     53.3        8     0     5     2
+
+调试用 49 个语义点 / Development sample, 49 units
+                             日文分   中文分     全对  部分  错误  漏掉
+                                ASR       ZH     Full  Part Wrong  Miss
+2.3.7 Anime + Sakura           37.8     30.6       14     2    16    17
+2.3.8 Sakura on 2.3.7 Anime    37.8     36.7       17     2    13    17
+2.3.8 Anime + Sakura           50.0     52.0       24     3     8    14
+2.3.7 Turbo + Sakura           54.1     48.0       21     5    11    12
+2.3.8 Sakura on 2.3.7 Turbo    54.1     51.0       24     2    11    12
+2.3.8 Turbo + Sakura           73.5     75.5       36     2     3     8
+2.3.8 Enhanced + Sakura        84.7     85.7       40     4     2     3
+2.3.8 Anime + Hy-MT3           50.0     48.0       22     3    10    14
+2.3.8 Turbo + Hy-MT3           73.5     71.4       33     4     4     8
+2.3.8 Enhanced + Hy-MT3        84.7     79.6       35     8     3     3
+
+
+调试录音逐段中文分 / Chinese scores by development recording
+下表列出四段有对白的调试录音，括号内为语义点数。另两段没有明确词义，误报另计。
+这些录音参与过调试，分数可能偏高。不同段落的难度差距很大。
+Four development clips contained speech. Numbers in parentheses give the meaning units. The two controls are counted separately below.
+These clips were used for tuning and may overstate performance. Accuracy varied substantially by clip.
+                               A (9)    B (5)    C (22)    D (13)
+2.3.7 Anime + Sakura            33.3     50.0     43.2      0.0
+2.3.8 Sakura on 2.3.7 Anime     33.3     70.0     52.3      0.0
+2.3.8 Anime + Sakura            77.8    100.0     61.4      0.0
+2.3.7 Turbo + Sakura            11.1     30.0     75.0     34.6
+2.3.8 Sakura on 2.3.7 Turbo     11.1     50.0     77.3     34.6
+2.3.8 Turbo + Sakura            88.9    100.0     86.4     38.5
+2.3.8 Enhanced + Sakura        100.0    100.0     90.9     61.5
+2.3.8 Anime + Hy-MT3            66.7     80.0     61.4      0.0
+2.3.8 Turbo + Hy-MT3            83.3    100.0     79.5     38.5
+2.3.8 Enhanced + Hy-MT3         94.4    100.0     84.1     53.8
+
+两段留出录音的差异 / The two held-out recordings
+第一段有室外环境声，第二段有多人同时出声。每种情况只有一段，不能代表同类场景的平均表现。
+下面的数字是完整还原的语义点个数。部分还原不计入这一列。字幕条数含语气词及无意义的声音转写。
+Counts below are full matches only. Partial matches are excluded. Displayed cue totals can include fillers and vocal sounds.
+One clip had outdoor ambience. In the other, several voices overlapped. One clip per condition cannot establish performance in general.
+                             室外日文  室外中文   叠声日文  叠声中文  叠声字幕条数
+                             Out ASR   Out ZH     Mix ASR   Mix ZH    Mix cues
+2.3.7 Anime + Sakura            7 / 9     6 / 9       0 / 6     0 / 6      6
+2.3.8 Sakura on 2.3.7 Anime     7 / 9     7 / 9       0 / 6     0 / 6      6
+2.3.8 Anime + Sakura            7 / 9     7 / 9       0 / 6     0 / 6      6
+2.3.7 Turbo + Sakura            7 / 9     7 / 9       0 / 6     0 / 6     15
+2.3.8 Sakura on 2.3.7 Turbo     7 / 9     6 / 9       0 / 6     0 / 6     15
+2.3.8 Turbo + Sakura            8 / 9     7 / 9       0 / 6     0 / 6     14
+2.3.8 Enhanced + Sakura         8 / 9     7 / 9       0 / 6     0 / 6     14
+2.3.8 Anime + Hy-MT3            7 / 9     7 / 9       0 / 6     0 / 6      6
+2.3.8 Turbo + Hy-MT3            8 / 9     8 / 9       0 / 6     0 / 6     14
+2.3.8 Enhanced + Hy-MT3         8 / 9     8 / 9       0 / 6     0 / 6     14
+同一时间可能听见多个人说话。对照时间为近似范围，重叠处按声音顺序和含义分别核对。
+本次重叠对白上的结果尤其差。流畅的中文仍可能偏离原意，不能用出现了多少条字幕衡量识别质量。
+Cue timing was aligned by ear. Overlapping voices were scored by turn and meaning, using approximate timing.
+Results were particularly poor on the overlapping speech. A fluent subtitle or a high cue count can mask an incorrect transcript.
+
+完整样本的单独检查 / Additional checks on the full sample
+误报只统计两段无明确词义的对照音频中出现的字幕条数。其他片段也可能出现幻觉。
+反向只计 21 个语气检查点里明确表达相反意思的次数。漏译和歧义另计。
+“听错或漏听”指中文错误或漏译的语义点中，日语也已听错或漏掉的数量。
+False counts captions on two nonlexical control clips. It cannot measure every hallucination.
+Flip counts explicit reversals across 21 additional polarity checks. Ambiguous or missing cues are excluded from Flip.
+ASR loss shows how often a wrong or missing Chinese meaning unit was also wrong or missing in Japanese.
+再列出 21 个检查点中语气保留、相反、无法确定和漏掉的数量。
+For each polarity check, Keep / Flip / Unsure / Miss show all four outcomes.
+                             误报   保留    反向   不确定  漏掉   听错或漏听 / 中文错误与漏译
+                             False   Keep    Flip   Unsure  Miss   ASR loss / all wrong or missing
+2.3.7 Anime + Sakura             2      7       0       5     9     36 / 40
+2.3.8 Sakura on 2.3.7 Anime      2     10       0       2     9     36 / 37
+2.3.8 Anime + Sakura             0     15       0       1     5     29 / 29
+2.3.7 Turbo + Sakura             2      9       0       6     6     27 / 31
+2.3.8 Sakura on 2.3.7 Turbo      2      9       1       5     6     27 / 31
+2.3.8 Turbo + Sakura             0     17       0       1     3     18 / 18
+2.3.8 Enhanced + Sakura          0     20       0       0     1     12 / 12
+2.3.8 Anime + Hy-MT3             0     13       0       3     5     29 / 31
+2.3.8 Turbo + Hy-MT3             0     16       0       2     3     18 / 19
+2.3.8 Enhanced + Hy-MT3          0     18       0       2     1     12 / 13
+
+日文已经听对时，中文能否保留原意 / When the transcript preserved the full meaning
+每行只看日文完整还原的语义点，列出其对应的中文结果。请在相同识别结果上比较两种译法。
+识别模型不同时，听对的语义点也可能不同。日文和中文同时出错不能单独证明错误来自哪一步。
+Only fully preserved Japanese meaning units enter this table. Compare translators on a shared transcript.
+Different recognizers may get different units right. Errors at both stages do not establish a single cause.
+                             日文完整   中文完整   中文部分   中文错漏
+                             ASR full   ZH full    ZH part    ZH wrong or missing
+2.3.7 Anime + Sakura             24        20          2          2
+2.3.8 Sakura on 2.3.7 Anime      24        24          0          0
+2.3.8 Anime + Sakura             30        30          0          0
+2.3.7 Turbo + Sakura             31        27          2          2
+2.3.8 Sakura on 2.3.7 Turbo      31        28          1          2
+2.3.8 Turbo + Sakura             43        42          1          0
+2.3.8 Enhanced + Sakura          47        46          1          0
+2.3.8 Anime + Hy-MT3             30        28          0          2
+2.3.8 Turbo + Hy-MT3             43        40          2          1
+2.3.8 Enhanced + Hy-MT3          47        43          3          1
+
+语义变化及可读性 / Paired meaning scores and readability
+逐个比较相同时间点的中文分，列出提高、持平及退步的数量。听错和漏听都计 0。
+各版分句不同。另按实际输出的中文字幕条数分为自然、可读但生硬或残缺、难懂或未译三类。
+语义和可读性独立计分。通顺的句子也可能译错。
+Each Chinese meaning unit is compared with the same unit in the reference row. A miss and a wrong meaning both score zero.
+Readability labels count displayed cues. A reads naturally, B is awkward or fragmentary, and C is unclear or untranslated.
+Cue boundaries vary across configurations. A fluent cue may still have the wrong meaning.
+                             对照组   提高  持平  退步      A      B      C
+                             Ref.     Up   Same  Down      A      B      C
+ 1 2.3.7 Anime + Sakura        -      -     -     -     16     14      9
+ 2 2.3.8 Sakura on 2.3.7 Anime  1      5    59     0     19      9      9
+ 3 2.3.8 Anime + Sakura        1     14    50     0     22     12      5
+ 4 2.3.7 Turbo + Sakura        -      -     -     -     39     20     17
+ 5 2.3.8 Sakura on 2.3.7 Turbo  4      3    60     1     41     18     13
+ 6 2.3.8 Turbo + Sakura        4     17    46     1     52     16      7
+ 7 2.3.8 Enhanced + Sakura     6      6    58     0     58     17      7
+ 8 2.3.8 Anime + Hy-MT3        3      0    62     2     25     11      5
+ 9 2.3.8 Turbo + Hy-MT3        6      1    60     3     50     18      8
+10 2.3.8 Enhanced + Hy-MT3     7      1    58     5     54     21      8
+
+计算时间 / Elapsed time
+全部 288 秒音频，单位为秒。识别和翻译分开计时。翻译从已保存的日文开始，含审校。
+Linux，2 个虚拟 CPU，8 GiB 内存，未启用 GPU。包括各阶段的加载、文件校验和处理开销。
+同一组内可复用已加载的语音模型。各轮运行时系统负载可能不同。没有测量 Windows 播放延迟或 RTX 帧率。
+Seconds for 288 s of audio. Recognition and translation ran separately. Translation starts from cached Japanese and includes review.
+Linux with 2 vCPUs and 8 GiB RAM. CPU only. Timings include setup, file verification and processing.
+The speech model may stay loaded within a run. System load varied. Windows latency and GPU performance were not measured.
+重点审校先在本地检查每批译文，遇到需要复译的问题才单独调用模型。最后两列分别为批次和额外请求次数。
+Targeted review checks each batch locally. The last two columns count reviewed batches and extra model requests for review.
+                             识别      翻译   识别调用  翻译调用  审校批次  额外请求
+                             ASR s     MT s   Whisper   MT calls   Reviewed  Extra
+2.3.7 Anime + Sakura        2207.3    390.9       84         20       12         0
+2.3.8 Sakura on 2.3.7 Anime 2207.3    351.1       84         19       12         0
+2.3.8 Anime + Sakura        2048.7    366.4       93         19       11         0
+2.3.7 Turbo + Sakura        1456.5    395.0       48         26       15         0
+2.3.8 Sakura on 2.3.7 Turbo 1456.5    376.7       48         25       15         0
+2.3.8 Turbo + Sakura         753.0    355.2       33         21       14         0
+2.3.8 Enhanced + Sakura      746.1    382.0       33         23       15         0
+2.3.8 Anime + Hy-MT3        2048.7   1160.6       93         17       11         0
+2.3.8 Turbo + Hy-MT3         753.0   1057.6       33         19       14         0
+2.3.8 Enhanced + Hy-MT3      746.1   1407.7       33         21       16         0
+同一日文来源会重复列出相同的识别时间。增强模式的识别时间已含 SenseVoiceSmall。
+Repeated rows for the same transcript share ASR timing. Enhanced ASR time includes the SenseVoiceSmall pass.
+
+回放与快进补充核对 / Additional streaming checks
+
+上面的主表分开计时。先跑真实识别，再用已完成的日文识别缓存跑翻译。这样可以固定翻译器收到的日文，无法反映每次打开视频的实际等待时间。
+先固定主表使用的识别和翻译逻辑，再评分留出录音。评分后还修复了初译缺少后文、跳转打断翻译时的回填，以及下文单列的 Windows 测试发现的断句问题。补测使用调试录音，不加入主表。
+The main comparisons separated recognition and translation. Translation read completed speech records. These durations do not predict the delay when opening a video.
+The main speech and translation logic was frozen before scoring the held-out recordings. Later changes addressed missing future turns, a seek during translation and the phrase breaks identified in the separate Windows check below. These extra tests used development audio and are excluded from the main scores.
+
+在同一段 36 秒音频上，第一对字幕出现后跳转并暂停，检查落点、回填、保存及重新载入。使用日语增强已生成的识别记录和真实 SakuraLLM。跳转后的第一条新字幕覆盖了目标时刻，24 条字幕的时间轴与顺序生成时一致。
+修复前，在跳转后回填的结果中，有 11 条和顺播时逐字一致。修复后有 20 条。另 4 条仍有措辞或标点差异。重新打开时，中日文均从本地读取，未调用任一模型。文字相同不代表译对。
+We used the same 36 seconds of audio, transcripts from Japanese Enhanced and live SakuraLLM inference. We sought during translation just after two captions appeared, then paused. The first new cue covered the new playhead. All 24 cue times matched the sequential run.
+Exact text matches went from 11 to 20 out of 24 after the backfill change. Four cues still differed in punctuation or wording. Both tracks reloaded without inference. Exact text agreement measures consistency only.
+
+另在同一段多人对话的录音上从空缓存运行 Anime Whisper 和 SakuraLLM。分别以串行和并行方式执行，串行 563.0 秒，并行 566.9 秒。两次都从音频重新识别，生成的 12 条中文和日文原文导出分别吻合，时间轴一致。流式输出中有 2 条中文和主表的预识别结果不同。
+复核在获得后文后省掉了一个无法确认的代词。该处日文仍有识别错误，不能据此认定语义正确。两次执行均在 CPU 测试机上进行，仅用于核对调度和导出，不反映显卡或正常电脑的速度。
+The same multi-speaker excerpt was also processed with Anime Whisper and SakuraLLM from an empty subtitle cache. A serial run took 563.0 seconds and a concurrent run took 566.9 seconds. All 12 Chinese cues, original exports and timing matched between runs. Two Chinese cues differed from the staged benchmark.
+Review omitted one uncertain pronoun when later context arrived. The underlying recognition was still wrong there. These CPU-only checks exercised scheduling and export, and cannot predict desktop or GPU performance.
+
+另用“日语增强”和 SakuraLLM 重做同一段 36 秒音频的空字幕缓存测试。最初有 4 条中文与预先识别后的翻译结果不一致。相隔约 5.3 秒的两句在预读时被当成相邻对白。保留时间并在停顿超过 4 秒时切断上下文后，24 条中文和 25 条日文分别与分阶段处理的文本及时间一致。模型就绪后处理耗时 310.5 秒。这个测试核对的是字幕顺序和导出的一致性，无法证明每句都正确。
+We also started with an empty subtitle cache using Japanese Enhanced and SakuraLLM on the same 36 seconds. Initially four Chinese cues differed from the staged translation. Read-ahead had treated turns about 5.3 seconds apart as consecutive speech. Preserving timestamps and breaking context after gaps longer than four seconds restored agreement on all 24 Chinese cues and all 25 Japanese cues, including timing. Processing took 310.5 seconds with the models ready. Agreement checks scheduling and exports only.
+
+测试范围和限制 / Scope and limitations
+
+语音和翻译分开运行时使用固定的识别与翻译逻辑。在此之后修复了流式预读、快进回填和两类分句问题。用最终发布代码回放同一批日语识别记录和模型响应，检查输入、输出和时间轴。此项回放不再对音频评分。
+本次使用 faster-whisper 1.2.1、CTranslate2 4.6.3、ONNX Runtime 1.23.2 和 NumPy 1.26.4。Windows 的 GPU 加速、显存占用和不同驱动下的渲染表现需要实机确认。
+The staged tests used a fixed version of the speech and translation logic. Subsequent fixes addressed streaming look-ahead, refilling after a seek and two phrase-boundary cases. We replayed the same speech records and saved model answers against the final release code to check inputs, outputs and cue timing. This replay did not create new quality scores.
+Tests used faster-whisper 1.2.1, CTranslate2 4.6.3, ONNX Runtime 1.23.2 and NumPy 1.26.4. Windows GPU performance, VRAM use and rendering on specific drivers require hardware testing.
+
+Windows 版断句复核 / Phrase breaks in the Windows build
+
+用 Wine 10 运行 Windows x64 程序的 Python 和 CPU 推理组件，未使用显卡。先把同一批 8 段录音分成 48 个窗口，在原音上单独运行 SenseVoiceSmall。Windows 和 Linux 的语言及声音标签、文字、位置和置信度在 48 个窗口中均一致。
+继续测试 2 段调试录音时，整套“日语增强”流程出现了差异。两边都没有在无明确词义的那段录音上出字幕。多人对话那段，两边各有 25 条日文，只有 4 条的文字和起止时间完全相同。文字相同但时间不同的字幕不计为完全相同。
+
+把两份日文分别交给 Windows 和 Linux 的 SakuraLLM。使用同一份日文时，两边的中文时间轴均一致，但部分句子用词不同。使用 Windows 版的日文时，两边都把表示频率的问题理解成了询问当前时刻。另有一个日语词被切在两段音频之间，后一个字出现在预读里，却没有送入翻译。
+程序现在会核对后面的回答，再判断是否要把表示频率的词读回前一句。如果有重复的动作提议，还会用独立识别的下一句和预读的时间核对跨段的词。缺少证据时保留原来的断句。重新生成中文时不会改写已有的原文导出。
+
+用 Windows 程序从原音重做听写，两次的 25 条日文和时间轴完全一致。固定这份日文，比较本版补测前后的中文。Windows 版在这段 22 个语义点里完整还原的数量从 19 个增加到 21 个。说话人问法被识别错的那句仍然译错。两次都是 2.3.8 的开发版本，不属于上表的跨版本比较。这段录音参与调试，不能用来预测新片的效果。
+修复后，Windows 和 Linux 翻译同一份 Windows 听写时，分别生成 24 条中文。其中 23 条文字逐字相同，24 条的时间轴均一致。已逐条核对中文导出和播放字幕，并确认原文导出仍为 25 条。这项补测复用了识别记录，不能反映实时播放速度。
+
+Using Wine 10 and the Windows x64 CPU components, we ran SenseVoiceSmall alone on the original audio in 48 windows. Tags, text, token times and confidence matched the Linux results for all 48 windows.
+We then compared the full Japanese Enhanced recognizer on two development clips. Neither build produced captions on the nonlexical control. The multi-speaker clip produced 25 Japanese cues on each platform. Only four matched exactly in text and both timestamps. Identical words with slightly different timing count as different here.
+
+We gave both transcripts to the Windows and Linux builds of SakuraLLM. With a fixed transcript the Chinese timelines agreed, though some wording differed. With the Windows transcript both builds misread a question about frequency as a question about the present moment. A different word had been split at a slot boundary. The second character was in the overlap but was omitted from the translation input.
+Kumo now checks the reply when interpreting a delayed frequency adverb. For a repeated proposed action, it can also check the timing of a split word against the independently recognized next turn. Without that evidence it keeps the original reading. A translation does not overwrite an existing original export.
+
+A fresh Windows speech run reproduced all 25 Japanese cues and their timing. With that transcript fixed, the number of completely preserved meanings in Windows rose from 19 to 21 out of 22. A misheard question remained wrong. This comparison is between two builds during 2.3.8 development. The clip was used for tuning. It is excluded from the cross-version comparison as an additional trial.
+After the fix, translating this Windows transcript generated 24 Chinese captions on each platform. Their timing matched and 23 were identical in text. The Chinese exports matched the player output on both platforms and the original exports kept all 25 cues. This separate check used cached speech and does not measure playback latency.
+
+双人声音分离实验 / Exploratory two-speaker separation test
+
+这项实验在主表评分后进行，不计入主表。两个声音分离模型都没有加入播放器。两种算法都把混合音频分成两条信号，任一条触发即算该时间段触发一次。分离后的两条信号可能来自同一人或同一处噪声，不能据此判断说话者。
+每段录音切成 6 个 6 秒窗口，在边缘读取最多 0.6 秒的相邻声音。用 SenseVoiceSmall 检查了 8 段的原音及分离信号。另选 2 段无明确词义的对照、1 段多人对话和 1 段多人叠声，用 Silero VAD 和 Whisper Large v3 Turbo 检查原音和四条分离信号，共 120 个窗口。每个有人声迹象的窗口只识别一遍，没有运行完整的补听、翻译或审校。
+对照组共 12 个时间段。下面是产生识别文本的时间段数。SenseVoiceSmall 要求同时有日语和语音标签。Turbo 使用单次识别和常规分句清理。两种算法分别与原音比较。
+                           原音       MossFormer2-SS       SepFormer
+SenseVoiceSmall            1 / 12         1 / 12             6 / 12
+Whisper Large v3 Turbo     1 / 12         3 / 12             5 / 12
+
+叠声录音中，分离后的两条信号在同一个窗口里都出现了并不存在的片尾致谢。两个分离模型均复现此现象。使用 SepFormer 时，6 个窗口都至少有一条分离信号触发该误报。使用 MossFormer2-SS 时有 1 个窗口。原音单次识别虽然没有出现这句致谢，仍有其他无关台词。两条分离信号给出相同文本也不能证明听写正确。主表的 2.3.8 正式流程在这两段对照音频中没有显示字幕。
+
+This experiment followed the main evaluation. It is excluded from the main scores. Neither separator ships with the player. An interval counted once if either output triggered. Both outputs can contain the same voice or the same noise. They do not identify speakers.
+Each excerpt was divided into six 6-second windows with up to 0.6 seconds of surrounding context. SenseVoiceSmall processed the mixtures and separated signals on all eight recordings. A second check used Silero VAD and Whisper Large v3 Turbo on two nonlexical controls and two multi-speaker recordings, including the overlapping voices. The mixture and four separated signals gave 120 windows. Each window with voice activity received one pass, without the full recovery, translation or review stages.
+The table shows how many of the twelve control intervals produced text. The first numeric column is the original mix. For SenseVoiceSmall, Japanese and speech tags were required. For Turbo we counted output after the normal phrase cleanup.
+On the overlap clip both separated signals produced the same spurious closing message during a single interval. This happened with both separation models. At least one side produced that message in six of six intervals with SepFormer and one of six with MossFormer2-SS. The original mixture yielded other errors but no such closing message here. Matching answers across the two signals do not establish correctness. The complete 2.3.8 pipeline in the main table displayed no captions on the two controls.
+
+程序与更新检查 / Application and upgrade checks
+
+• Python 回归测试通过 452 项。另核对了模型搭配、目标语言、缓存清理、审校选项、设备调度、播放时钟和字幕窗口等 C# 逻辑。
+• 用真实模型文件测试本地导入、含非 ASCII 字符的路径、错误文件夹和损坏的词表，并测试中断下载、续传和复用已有的 Turbo。
+• 核对了安装包内 4,531 个程序文件，另查验初始播放器配置和 VC 运行库。签名更新包含 9 个文件。与 2.3.7 相比，有 4,514 个运行库及其他配套文件保持不变。
+• 从 2.1、2.2.13 以及 2.3.0 到 2.3.7 分别测试手动升级。从 2.3.2 到 2.3.7 分别测试模拟写入失败、回滚、两个播放器窗口同时关闭、重试、偏好保留和完成提示。另查验英文更新提示。
+• 使用 Wine 10、Wine Mono 9.4 和虚拟屏幕，核对中英文切换、模型选择、重启后保留设置、全屏及切换窗口后的字幕可见性。窗口测试使用本地测试字幕，不计入上面的语义分。
+• 在同一虚拟屏幕上，记事本与 Kumo 面板并排，用模拟鼠标往返切换 24 轮。默认窗口管理下，前台窗口未被抢回，面板保持可见。更改 Wine 窗口管理方式后，快速连续切换曾出现焦点异常。Wine 还出现过渲染器兼容性提示。原生 Windows 及不同显卡驱动的表现仍需实机核对。
+
+• 452 Python regression tests passed. C# checks covered model and language choices, cache cleanup, review preferences, device scheduling, the playback clock and subtitle window behavior.
+• Import checks used actual model files, a non-ASCII path, an incorrect folder and a damaged vocabulary. Other checks covered a partial download, resume and reuse of an installed Turbo model.
+• 4,531 files in the full installer were checked, along with the initial player settings and VC runtime. The signed update contains nine files. 4,514 supporting files were unchanged from 2.3.7.
+• Standalone upgrades were tested from 2.1, 2.2.13 and each release from 2.3.0 through 2.3.7. Tests from 2.3.2 through 2.3.7 also exercised a forced write failure, rollback, closing two players, retry, preferences and completion. English confirmation and completion were checked separately.
+• Wine 10, Wine Mono 9.4 and a virtual display were used for language switching, model choices, persistence, fullscreen transitions and focus changes. The window checks used a local test subtitle excluded from speech and translation ratings.
+• With Notepad and the Kumo panel side by side, the test simulated 24 mouse switching cycles. With standard window management, Notepad retained focus and the panel stayed visible. A nondefault Wine configuration showed intermittent focus problems under rapid switches. Wine also reported a renderer compatibility issue. Native Windows and GPU driver behavior still need verification.

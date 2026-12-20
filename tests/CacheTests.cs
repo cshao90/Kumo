@@ -53,7 +53,7 @@ class CacheTests {
             File.WriteAllLines(fresh,new[]{"0","auto","zh","0","1","0","gpu-mt"});
             Check(String.Join("|",Host.ReadPreferences(fresh))=="0|auto|zh|0|1|0|gpu-mt");
             Check(Host.ValidDevice("gpu-mt")&&!Host.ValidDevice("unknown"));
-            Check(String.Join("|",Host.SpeechModels)=="turbo|asr|anime");
+            Check(String.Join("|",Host.SpeechModels)=="turbo|asr|anime|duo");
             Check(String.Join("|",Host.Translators)=="hy|sakura");
             string choice=Path.Combine(root,"choice21.txt");
             foreach(string speech in Host.SpeechModels)foreach(string translation in Host.Translators){
@@ -65,11 +65,11 @@ class CacheTests {
                 Check(restoredSpeech==speech&&restoredTranslation==translation);
                 foreach(string source in new[]{"auto","ja","en"})foreach(string target in new[]{"zh","zh-Hant","original","en","custom-English"}){
                     bool japanese=source=="auto"||source=="ja";
-                    bool valid=(speech!="anime"||japanese)&&(target=="original"||translation=="hy"||
+                    bool valid=((speech!="anime"&&speech!="duo")||japanese)&&(target=="original"||translation=="hy"||
                         (japanese&&(target=="zh"||target=="zh-Hant")));
                     Check((Host.ModelConflict(speech,translation,source,target)=="")==valid);
                     if(valid){
-                        bool forced=speech=="anime"||(translation=="sakura"&&target!="original");
+                        bool forced=speech=="anime"||speech=="duo"||(translation=="sakura"&&target!="original");
                         Check(Host.EffectiveSource(speech,translation,source,target)==(forced?"ja":source));
                     }
                 }
@@ -87,7 +87,18 @@ class CacheTests {
             File.WriteAllText(Path.Combine(models,"sakura.gguf"),"sakura");
             Check(Host.ModelsReady(models,"anime","sakura","zh-Hant"));
             Check(!Host.ModelsReady(models,"turbo","sakura","zh"));
-            Console.WriteLine("PASS all six model pairs, 90 language combinations, old settings, independent model readiness and transcript-only mode");
+            Directory.CreateDirectory(Path.Combine(models,"turbo"));
+            Directory.CreateDirectory(Path.Combine(models,"sense"));
+            File.WriteAllText(Path.Combine(models,"duo.ready"),"1");
+            File.WriteAllText(Path.Combine(models,"turbo","model.bin"),"turbo");
+            Check(!Host.SpeechReady(models,"duo"));
+            File.WriteAllText(Path.Combine(models,"sense","model.int8.onnx"),"ctc");
+            Check(!Host.SpeechReady(models,"duo"));
+            File.WriteAllText(Path.Combine(models,"sense","tokens.txt"),"vocab");
+            Check(Host.ModelsReady(models,"duo","sakura","zh"));
+            File.Delete(Path.Combine(models,"turbo","model.bin"));
+            Check(!Host.SpeechReady(models,"duo"));
+            Console.WriteLine("PASS all eight model pairs, 120 language combinations, old settings, independent model readiness and transcript-only mode");
             Check(String.Join("|",Host.DeviceModes)=="auto|gpu-asr|cpu|gpu-both|gpu-mt|gpu-assist");
             File.WriteAllLines(fresh,new[]{"0","ja","zh","0","1","30","gpu-assist"});
             Check(String.Join("|",Host.ReadPreferences(fresh))=="0|ja|zh|0|1|30|gpu-assist");

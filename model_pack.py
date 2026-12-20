@@ -79,6 +79,6 @@ def create_index():
     h=hashlib.sha256()
     while data:=pack.read(1024*1024):h.update(data)
     Path('build/pack.json').write_text(json.dumps(index))
-    Path('build/pack.sha256').write_text(h.hexdigest()+'  Kumo-2.3.7-Models.zip\n')
+    Path('build/pack.sha256').write_text(h.hexdigest()+'  Kumo-2.3.8-Models.zip\n')
     print(pack.size,h.hexdigest(),flush=True)
 if __name__=='__main__':create_index()

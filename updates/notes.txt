@@ -1,7 +1,13 @@
-• 字幕面板右上角新增 Language，托盘菜单也能切换简体中文和 English。所选界面语言会自动保存。
-• 模型下载、运行进度、存储和更新窗口跟随界面语言。下次从 Kumo 启动时，MPC-HC 菜单也会切换。
-• 切换界面语言不改变对白语言、字幕目标、模型或已生成的字幕。
+• 新增“日语增强”，适合真人影片的日语对白。复用 Turbo，另下载约 240 MB 的 SenseVoiceSmall，在 CPU 上复核漏句。原来的模型选择不变。
+• Anime Whisper 会补听轻声回应，核对两人接话时重复的外来词。日语识别也会用原声复查疑似片尾致谢。
+• SakuraLLM 的自然意译会连读被停顿拆开的前后句，核对否定语气和动作，减少把邻句意思搬过来的情况。
+• 多句疑似错位或编号互换时，SakuraLLM 会缩小范围重译，并保留风格和术语。失控重复会提前中止。
+• 日语预读会按实际停顿划分上下文。SakuraLLM 回填字幕时会重新核对前后文，复查部分问句的人称。
+• 已有模型、设置和导出的 SRT 会保留，受影响的字幕将重新生成。
 [English]
-• Choose English or Simplified Chinese under Language in the subtitle panel or tray menu. Kumo remembers your choice.
-• Downloads, progress, storage and updates use the selected language. MPC-HC menus follow on the next launch through Kumo.
-• Changing the interface leaves your audio language, subtitle language, models and subtitles intact.
+• For live-action Japanese dialogue, try Japanese Enhanced. It reuses Turbo and adds a 240 MB SenseVoiceSmall download for CPU cross-checks. Your current models stay selected.
+• Anime Whisper checks soft replies and repeated loanwords across turns. Japanese recognition rechecks suspicious closing credits against the original audio.
+• SakuraLLM in Natural mode reads unfinished clauses together and checks for missing negatives and actions copied from adjacent lines.
+• When several lines shift or two labels exchange numbers, SakuraLLM retries smaller groups with your style and glossary. Runaway repetitions stop early.
+• Japanese read-ahead respects pauses. SakuraLLM rechecks context after a seek and can revisit ambiguous pronouns when the next line is ready.
+• Models, settings and exported SRTs are preserved. Affected subtitles regenerate when reopened.

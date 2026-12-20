@@ -2,8 +2,8 @@ import ctypes, hashlib, os, shutil, subprocess, time
 from ctypes import wintypes as w
 from pathlib import Path
 
-if os.environ.get('KUMO_WINE_TEST')!='237' or not hasattr(ctypes.WinDLL('ntdll'),'wine_get_version'):
-    raise SystemExit('Requires build/wine237.sh and the disposable Kumo test prefix.')
+if os.environ.get('KUMO_WINE_TEST')!='238' or not hasattr(ctypes.WinDLL('ntdll'),'wine_get_version'):
+    raise SystemExit('Requires build/wine238.sh and the disposable Kumo test prefix.')
 
 user=ctypes.WinDLL('user32',use_last_error=True)
 callback=ctypes.WINFUNCTYPE(w.BOOL,w.HWND,w.LPARAM)
@@ -86,7 +86,7 @@ def choose_setting(control,index):
 
 app=Path(os.environ['LOCALAPPDATA'])/'Programs'/'Kumo'
 data=app.parent.parent/'KumoData'
-patch=Path('build/latest237.json').read_bytes()
+patch=Path('build/latest238.json').read_bytes()
 pending=data/'pending.kumo'
 settings=data/'translation23.txt'
 settings.unlink(missing_ok=True)
@@ -115,6 +115,15 @@ def begin_update(proc):
 def no_players():
     return not any(cls=='MediaPlayerClassicW' for _,_,_,cls in windows())
 
+def wait_for_shutdown(process):
+    # The running updater allows 45 seconds for the old application
+    # to exit. Let that deadline elapse before diagnosing a hang.
+    try:
+        assert process.wait(65)==0
+    except subprocess.TimeoutExpired:
+        print('Windows remaining at timeout',windows(),flush=True)
+        raise
+
 def bootstrap(version, expected):
     upgrade=Path('build',f'Kumo-{version}-Upgrade.exe').resolve()
     process=subprocess.Popen([str(upgrade)])
@@ -140,38 +149,38 @@ for name in files:
         shutil.copy(baseline,app/name)
     else:
         (app/name).unlink(missing_ok=True)
-bootstrap('2.3.7','2.3.7')
+bootstrap('2.3.8','2.3.8')
 check_files()
-print('PASS standalone 2.1 to 2.3.7 upgrade, 9 files',flush=True)
+print('PASS standalone 2.1 to 2.3.8 upgrade, 9 files',flush=True)
 
-for source in ('2.2.13','2.3.0','2.3.1','2.3.2','2.3.3','2.3.4','2.3.5','2.3.6'):
+for source in ('2.2.13','2.3.0','2.3.1','2.3.2','2.3.3','2.3.4','2.3.5','2.3.6','2.3.7'):
     restore_2213()
     if source!='2.2.13':
         bootstrap(source,'2.3' if source=='2.3.0' else source)
-    bootstrap('2.3.7','2.3.7')
+    bootstrap('2.3.8','2.3.8')
     check_files()
-    print(f'PASS standalone {source} to 2.3.7 upgrade, 9 files',flush=True)
+    print(f'PASS standalone {source} to 2.3.8 upgrade, 9 files',flush=True)
 
-# 2.3.6 to 2.3.7 with English selected, no network requests.
+# 2.3.7 to 2.3.8 with English selected, no network requests.
 restore_2213()
-bootstrap('2.3.6','2.3.6')
+bootstrap('2.3.7','2.3.7')
 (data/'ui-language.txt').write_text('en',encoding='ascii')
-process=subprocess.Popen([str(Path('build','Kumo-2.3.7-Upgrade.exe').resolve())])
+process=subprocess.Popen([str(Path('build','Kumo-2.3.8-Upgrade.exe').resolve())])
 prompt=wait_for(lambda:window('Kumo · Check for updates',process.pid))
 text=' '.join(t for h,p,t,c in windows(prompt))
-assert 'Choose English or Simplified Chinese' in text and '字幕面板' not in text,text
+assert 'Japanese dialogue' in text and '日语对白' not in text,text
 assert user.PostMessageW(prompt,0x111,6,0)
 done=wait_for(lambda:window('Kumo · Update complete',process.pid))
-assert any(t=='Update complete · Kumo 2.3.7' for h,p,t,c in windows(done))
+assert any(t=='Update complete · Kumo 2.3.8' for h,p,t,c in windows(done))
 assert button(done,'Open player') and button(done,'Close')
 close(done)
 assert process.wait(15)==0
 check_files()
-print('PASS English 2.3.6 upgrade confirmation, signed notes selection, all 9 files, completion and buttons',flush=True)
+print('PASS English 2.3.7 upgrade confirmation, signed notes selection, all 9 files, completion and buttons',flush=True)
 (data/'ui-language.txt').write_text('zh',encoding='ascii')
 
 # Exercise both the old checkbox and the four-option review selector.
-for source in ('2.3.2','2.3.3','2.3.4','2.3.5','2.3.6'):
+for source in ('2.3.2','2.3.3','2.3.4','2.3.5','2.3.6','2.3.7'):
     restore_2213()
     bootstrap(source,source)
     original=(app/'Kumo.exe').read_bytes()
@@ -208,7 +217,7 @@ for source in ('2.3.2','2.3.3','2.3.4','2.3.5','2.3.6'):
     target.mkdir()
     pending.write_bytes(patch)
     begin_update(first)
-    first.wait(25)
+    wait_for_shutdown(first)
     failed=wait_for(lambda:next((h for h,p,t,c in windows()
         if t=='Kumo · 检查更新' and any('更新未完成' in a[2] for a in windows(h))),0))
     assert pending.read_bytes()==patch and (app/'Kumo.exe').read_bytes()==original
@@ -220,14 +229,15 @@ for source in ('2.3.2','2.3.3','2.3.4','2.3.5','2.3.6'):
     a=launch()
     wait_for(lambda:window('本地多语字幕',a.pid))
     b=launch()
-    wait_for(lambda:window('本地多语字幕',b.pid))
+    wait_for(lambda:window('本地多语字幕',b.pid),60)
     wait_for(lambda:sum(cls=='MediaPlayerClassicW' for _,_,_,cls in windows())>=2)
     print('two players',windows(),flush=True)
     begin_update(a)
-    a.wait(25);b.wait(25)
+    wait_for_shutdown(a)
+    wait_for_shutdown(b)
     done=wait_for(lambda:window('Kumo · 更新完成'))
     print('old updater actual version',[(t,c) for h,p,t,c in windows(done)],flush=True)
-    assert any(t=='更新完成 · Kumo 2.3.7' for h,p,t,c in windows(done))
+    assert any(t=='更新完成 · Kumo 2.3.8' for h,p,t,c in windows(done))
     assert no_players()
     assert not pending.exists()
     check_files()
@@ -236,7 +246,7 @@ for source in ('2.3.2','2.3.3','2.3.4','2.3.5','2.3.6'):
     assert settings.read_bytes()==saved_settings
     close(done)
     wait_for(lambda:not window('Kumo · 更新完成'))
-    print(f'PASS {source} to 2.3.7 rollback/retry, two players, all 9 files, preferences preserved',flush=True)
+    print(f'PASS {source} to 2.3.8 rollback/retry, two players, all 9 files, preferences preserved',flush=True)
 
     upgraded=launch()
     try:
@@ -244,7 +254,7 @@ for source in ('2.3.2','2.3.3','2.3.4','2.3.5','2.3.6'):
         wait_for(lambda:not no_players())
         review=model_combo(panel,'关闭审校')
         assert user.SendMessageW(review,0x147,0,0)==0
-        assert any(t=='Kumo 2.3.7' for _,_,t,_ in windows(panel))
+        assert any(t=='Kumo 2.3.8' for _,_,t,_ in windows(panel))
         assert model_combo(panel,'忠实翻译')
         policy=model_combo(panel,'质量优先')
         assert not user.IsWindowEnabled(policy)
@@ -260,7 +270,16 @@ for source in ('2.3.2','2.3.3','2.3.4','2.3.5','2.3.6'):
 
 video=(Path.cwd()/'build'/'clock.avi').resolve()
 stat=video.stat()
-tag=f'{video}|{stat.st_size}|{stat.st_mtime_ns}|0|auto|turbo|speech236|hy3-2212|proof4|natural|on|QA'
+# Use the installed application's Japanese/Auto transcript generation.
+# An older SRT is intentionally invisible to a newer recognizer.
+import ast
+constants={item.targets[0].id:item.value.value
+           for item in ast.parse((app/'live.py').read_text('utf-8-sig')).body
+           if isinstance(item,ast.Assign) and isinstance(item.targets[0],ast.Name)
+           and isinstance(item.value,ast.Constant)}
+revision=constants['JP_TIMING_REVISION']
+recall=constants['RECALL']
+tag=f'{video}|{stat.st_size}|{stat.st_mtime_ns}|0|auto|turbo|{revision}|{recall}|hy3-2212|proof4|natural|on|QA'
 key=hashlib.sha256(tag.encode()).hexdigest()[:16]
 folder=data/'Subtitles'
 folder.mkdir(exist_ok=True)
@@ -395,11 +414,14 @@ choice=data/'choice21.txt'
 speech=model_combo(panel,'Whisper Small')
 translation=model_combo(panel,'Hy-MT3-7B')
 assert rect(speech)[3] <= rect(translation)[1]
-choose_model(speech,2,3)
+choose_model(speech,3,4)
+wait_for(lambda:choice.read_text().strip()=='duo',6)
+assert any('SenseVoice' in t and 'CPU' in t for h,p,t,c in windows(panel))
+choose_model(speech,2,4)
 wait_for(lambda:choice.read_text().strip()=='anime',6)
 choose_model(translation,1,2)
 wait_for(lambda:choice.read_text().strip()=='anime+sakura',6)
-assert any('当前按日语识别' in t for h,p,t,c in windows(panel))
+assert any('当前按日语识别' in t and '日语增强' in t for h,p,t,c in windows(panel))
 assert any('CC BY-NC-SA 4.0' in t and '非商用' in t for h,p,t,c in windows(panel))
 assert prefs.read_text().splitlines()[1]=='auto'
 assert prefs.read_text().splitlines()[-1]=='gpu-assist'
@@ -407,15 +429,17 @@ print('PASS Anime Whisper and Sakura selection with explicit Japanese override a
 other=subprocess.Popen(['notepad.exe'])
 note=wait_for(lambda:next((h for h,p,t,c in windows() if p==other.pid and 'Notepad' in c),0))
 try:
-    for _ in range(3):
+    for cycle in range(3):
         user.SetForegroundWindow(panel)
         wait_for(lambda:user.GetForegroundWindow()==panel)
         user.SetForegroundWindow(note)
         wait_for(lambda:user.GetForegroundWindow()==note)
         for sample in range(12):
-            assert user.GetForegroundWindow()==note and user.IsWindowVisible(panel)
+            active=user.GetForegroundWindow()
+            assert active==note and user.IsWindowVisible(panel),(
+                cycle,sample,active,note,panel,user.IsWindowVisible(panel),windows())
             time.sleep(.10)
-    print('PASS 2.3.7 panel stability across three cycles',flush=True)
+    print('PASS 2.3.8 panel stability across three cycles',flush=True)
 finally:
     close(note)
     for h,p,t,c in windows():
@@ -441,7 +465,9 @@ try:
     assert user.SendMessageW(speech,0x147,0,0)==2
     assert user.SendMessageW(translation,0x147,0,0)==1
     choose_model(translation,0,2)
-    choose_model(speech,1,3)
+    choose_model(speech,3,4)
+    wait_for(lambda:choice.read_text().strip()=='duo',6)
+    choose_model(speech,1,4)
     wait_for(lambda:choice.read_text().strip()=='asr',6)
     assert not any('当前按日语识别' in t for h,p,t,c in windows(panel))
     print('PASS model pair survives restart and can switch back to multilingual recognition',flush=True)

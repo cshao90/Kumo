@@ -1,6 +1,6 @@
 # Kumo Desktop
 
-**Windows 10 / 11 x64 · v2.3.7**　[English](#english) · [更新说明 / Release notes](CHANGELOG.md) · [GitHub Release](https://github.com/cshao90/Kumo/releases/tag/v2.3.7)
+**Windows 10 / 11 x64 · v2.3.8**　[English](#english) · [更新说明 / Release notes](CHANGELOG.md) · [GitHub Release](https://github.com/cshao90/Kumo/releases/tag/v2.3.8)
 
 Kumo 使用 MPC-HC 播放本地视频，边播边识别对白并生成原文或翻译字幕。暂停时可以继续处理，快进后优先识别落点附近的对白。模型首次下载或导入后可以离线使用。
 
@@ -8,10 +8,10 @@ Kumo 使用 MPC-HC 播放本地视频，边播边识别对白并生成原文或�
 
 | 使用情况 | 下载 |
 | --- | --- |
-| 首次安装，或正在使用 1.x | [Windows x64 完整安装包](https://github.com/cshao90/Kumo/releases/download/v2.3.7/Kumo-2.3.7-Setup-x64.exe) |
-| 已在默认目录安装 2.1 至 2.3.6 | [手动升级包](https://github.com/cshao90/Kumo/releases/download/v2.3.7/Kumo-2.3.7-Upgrade.exe) |
+| 首次安装，或正在使用 1.x | [Windows x64 完整安装包](https://github.com/cshao90/Kumo/releases/download/v2.3.8/Kumo-2.3.8-Setup-x64.exe) |
+| 已在默认目录安装 2.1 至 2.3.7 | [手动升级包](https://github.com/cshao90/Kumo/releases/download/v2.3.8/Kumo-2.3.8-Upgrade.exe) |
 
-升级前请关闭所有 Kumo 窗口。已有模型、偏好和导出的 SRT 会保留。旧视频首次重新播放时可能需要重新识别。本次 GitHub 下载和应用内更新使用独立渠道。
+在默认路径安装的 2.2 及更高版本，可右键点击任务栏时钟旁的 Kumo 图标，选择 **检查更新**。确认后播放器会关闭并安装更新。手动升级前请先退出 Kumo。升级保留已有模型、设置和导出的 SRT。首次重新播放时可能需要重新识别。
 
 ## 切换界面语言
 
@@ -19,28 +19,32 @@ Kumo 使用 MPC-HC 播放本地视频，边播边识别对白并生成原文或�
 
 ## English
 
+For Japanese dialogue, set **Source** to **Japanese** and choose **Original** under **Target** to check the transcript. If speech is missing, verify the audio track. For live action, try **Japanese Enhanced** with the same translator and compare the same scene. For an accurate transcript with awkward Chinese, switch the target back to Chinese and try **Natural** with **Targeted review**. Overlapping voices and loud music can still cause mistakes.
+
 Kumo plays local videos with MPC-HC and generates subtitles on your computer. Download or import your models once for offline use. Video, audio and subtitles stay on your device.
 
-1. Download the [Windows x64 installer](https://github.com/cshao90/Kumo/releases/download/v2.3.7/Kumo-2.3.7-Setup-x64.exe). For a default installation of 2.1 through 2.3.6, close all Kumo windows and use the [upgrade](https://github.com/cshao90/Kumo/releases/download/v2.3.7/Kumo-2.3.7-Upgrade.exe).
+1. Download the [Windows x64 installer](https://github.com/cshao90/Kumo/releases/download/v2.3.8/Kumo-2.3.8-Setup-x64.exe). For a default installation of 2.1 through 2.3.7, close all Kumo windows and use the [upgrade](https://github.com/cshao90/Kumo/releases/download/v2.3.8/Kumo-2.3.8-Upgrade.exe).
 2. Launch Kumo and drag a video into the player. Double-click the Kumo icon by the Windows clock.
 3. Choose **English (UI)** under **Language** at the top right. You can also right-click the tray icon and choose **Language / 界面语言**. Reopen Kumo to change the MPC-HC menus.
 4. Choose the spoken language under **Source** and the subtitle language under **Target**, then click **Apply**. Choose **Original** for transcription alone.
-5. Select your models and click **Download or resume**. Whisper Large v3 Turbo and Hy-MT3-7B support multiple languages. Anime Whisper is for Japanese. SakuraLLM translates Japanese to Chinese and is licensed for noncommercial use only.
+5. Select your models and click **Download or resume**. Whisper Large v3 Turbo and Hy-MT3-7B support multiple languages. Anime Whisper is for Japanese. Japanese Enhanced reuses Turbo and adds a 240 MB download for a CPU cross-check with SenseVoiceSmall. SakuraLLM translates Japanese to Chinese and is licensed for noncommercial use only.
 
-The upgrade retains your settings, models and exported SRT files. GitHub downloads and in-app updates are distributed separately. The update payload is signed by Kumo. The EXE files have no Windows Authenticode signature. [Check SHA-256 hashes](https://github.com/cshao90/Kumo/releases/download/v2.3.7/Kumo-2.3.7-checksums.txt) · [User guide, English section](pkg/使用说明.txt) · [Build instructions](BUILDING.md) · [Test report](Kumo-2.3.7-Tests.txt)
+The upgrade retains your settings, models and exported SRT files. For a default install of 2.2 or later, you can also right-click Kumo in the system tray and choose **Check for updates**. Confirming closes your player windows and installs the update. The update payload is signed by Kumo. The EXE files have no Windows Authenticode signature. [Check SHA-256 hashes](https://github.com/cshao90/Kumo/releases/download/v2.3.8/Kumo-2.3.8-checksums.txt) · [User guide, English section](pkg/使用说明.txt) · [Build instructions](BUILDING.md) · [Test report](Kumo-2.3.8-Tests.txt)
 
 <details>
 <summary>英文界面截图 / English subtitle panel (Wine)</summary>
 
-![Kumo subtitle panel with Language in the upper right](docs/Kumo-2.3.7-English.png)
+![Kumo subtitle panel with Language in the upper right](docs/Kumo-2.3.8-English.png)
 
 </details>
 
-## 从 2.3.4 升级
+## 日语字幕看不懂时
 
-本版包含 2.3.5 和 2.3.6 的轻声补听改进。Anime Whisper 在漏听区间尝试降噪并检查更清楚的声道，不改变播放原声。背景音乐较响或多人同时说话时，仍可能漏听或听错。
+将 **对白语言** 设为 **日语**，再把 **目标语言** 切到 **原文**，在同一时间点核对日语。若听错或漏掉了对白，先确认音轨和对白语言。真人对白中，若 Anime Whisper 漏句，可以保留同一翻译模型，改用 **日语增强** 对比。若日文正确但翻译有误，选回中文，试用 **自然意译** 和 **重点审校**。
 
-升级包内的数据已通过 Kumo 签名验证，两个 EXE 均未加 Windows Authenticode 签名。可核对 [SHA-256 校验值](https://github.com/cshao90/Kumo/releases/download/v2.3.7/Kumo-2.3.7-checksums.txt)。详见[发布前测试记录](Kumo-2.3.7-Tests.txt)。
+本版调整了轻声补听与日语断句。SakuraLLM 可以连读被停顿拆开的主语和谓语。译文失控重复时，程序会提前停止这一批并重试。原文字幕保留自己的时间轴。背景音乐、多人叠声或含糊发音仍可能造成漏听和误译。
+
+升级包内的数据已通过 Kumo 签名验证，两个 EXE 均未加 Windows Authenticode 签名。可核对 [SHA-256 校验值](https://github.com/cshao90/Kumo/releases/download/v2.3.8/Kumo-2.3.8-checksums.txt)。详见[发布前测试记录](Kumo-2.3.8-Tests.txt)。
 
 ## 生成第一份字幕
 
@@ -57,6 +61,7 @@ The upgrade retains your settings, models and exported SRT files. GitHub downloa
 | --- | --- | --- |
 | 语音识别 | Whisper Large v3 Turbo、Whisper Small | 多语种对白，Small 占用更少 |
 | 语音识别 | Anime Whisper | 日语动画和配音 |
+| 语音识别 | 日语增强 | 复用 Turbo，另下载约 240 MB 的 SenseVoiceSmall，在 CPU 上复核 |
 | 字幕翻译 | Hy-MT3-7B | 多语种互译 |
 | 字幕翻译 | SakuraLLM 7B | 日语译为简体或繁体中文，仅限非商业使用 |
 

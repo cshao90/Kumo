@@ -12,7 +12,7 @@ using System.Web.Script.Serialization;
 using System.Text.RegularExpressions;
 
 [assembly:AssemblyTitle("Kumo")]
-[assembly:AssemblyVersion("2.3.7.0")]
+[assembly:AssemblyVersion("2.3.8.0")]
 
 // Make the native MPC-HC endpoint independent of Forms, the tray and the overlay.
 // Only attach a managed window procedure after the system class has finished WM_NCCREATE.
@@ -218,7 +218,7 @@ sealed class Host:IDisposable {
     }
     internal static readonly string[] DeviceModes={"auto","gpu-asr","cpu","gpu-both","gpu-mt","gpu-assist"};
     internal static bool ValidDevice(string mode){return Array.IndexOf(DeviceModes,mode)>=0;}
-    internal static readonly string[] SpeechModels={"turbo","asr","anime"};
+    internal static readonly string[] SpeechModels={"turbo","asr","anime","duo"};
     internal static readonly string[] Translators={"hy","sakura"};
     public string SpeechMode{get{return mode;}}
     public string TranslationMode{get{return mt;}}
@@ -234,6 +234,8 @@ sealed class Host:IDisposable {
         if(pair.Length==2)translation="sakura";
     }
     internal static string ModelConflict(string speech,string translation,string source,string target){
+        if(source!="auto"&&source!="ja"&&speech=="duo")
+            return Ui.T("日语增强仅识别日语。请选择日语或自动识别，其他语言请用 Turbo 或 Small。","Japanese Enhanced supports Japanese only. Select Japanese or Auto. Use Turbo or Small for other languages.");
         if(source!="auto"&&source!="ja"&&speech=="anime")
             return Ui.T("Anime Whisper 仅识别日语。请选择日语或自动识别，其他语言请用 Turbo 或 Small。","Anime Whisper supports Japanese only. Select Japanese or Auto. Use Turbo or Small for other languages.");
         if(translation=="sakura"&&target!="original"&&
@@ -242,7 +244,7 @@ sealed class Host:IDisposable {
         return "";
     }
     internal static string EffectiveSource(string speech,string translation,string source,string target){
-        return source=="auto"&&(speech=="anime"||(translation=="sakura"&&target!="original"))?"ja":source;
+        return source=="auto"&&(speech=="anime"||speech=="duo"||(translation=="sakura"&&target!="original"))?"ja":source;
     }
     internal static string AsrKey(string file,int track,string speech,string actualSource){
         return file+"|"+track+"|"+speech+"|"+actualSource;
@@ -254,6 +256,10 @@ sealed class Host:IDisposable {
             string auto=lang=="auto"&&EffectiveSource(mode,mt,lang,targetLang)=="ja"?Ui.T("当前按日语识别。","Japanese speech only. "):"";
             string detail=modelWarning!=""?Display(modelWarning):auto+(targetLang=="original"?
                 Ui.T("原文模式只需下载语音识别模型。","Original subtitles only need a speech model."):Ui.T("已有模型立即启用，缺少时点下方下载。","Installed models work now. Download missing ones below."));
+            if(mode=="anime"&&modelWarning==""&&targetLang!="original")
+                detail=Ui.T("当前按日语识别。真人对白漏听时可试「日语增强」。","Japanese only. For live action, try Japanese Enhanced.");
+            if(mode=="duo"&&modelWarning=="")
+                detail=Ui.T("仅日语。复用 Turbo，另需 240 MB。SenseVoice 用 CPU 补听。","Japanese only. Reuses Turbo. SenseVoice adds 240 MB and runs on CPU.");
             return detail+(mt=="sakura"?Ui.T("\nSakuraLLM 仅限非商用（CC BY-NC-SA 4.0）","\nSakuraLLM is for noncommercial use only (CC BY-NC-SA 4.0)."):"");
         }
     }
@@ -403,6 +409,9 @@ sealed class Host:IDisposable {
         return translation=="sakura"?"sakura.gguf":"Hy-MT3-7B-Q4_K_M.gguf";
     }
     internal static bool SpeechReady(string root,string speech){
+        if(speech=="duo")
+            return File.Exists(Path.Combine(root,"duo.ready"))&&File.Exists(Path.Combine(root,"turbo","model.bin"))
+                &&File.Exists(Path.Combine(root,"sense","model.int8.onnx"))&&File.Exists(Path.Combine(root,"sense","tokens.txt"));
         return File.Exists(Path.Combine(root,speech+".ready"))&&File.Exists(Path.Combine(root,speech,"model.bin"));
     }
     internal static bool ModelsReady(string root,string speech,string translation,string target){
@@ -688,7 +697,7 @@ sealed class Host:IDisposable {
         if(File.Exists(Settings)){
             ParseChoice(File.ReadAllText(Settings),out mode,out mt);
             if(ModelConflict(mode,mt,lang,targetLang)!=""){
-                if(mode=="anime"&&lang!="auto"&&lang!="ja")mode="turbo";
+                if((mode=="anime"||mode=="duo")&&lang!="auto"&&lang!="ja")mode="turbo";
                 if(ModelConflict(mode,mt,lang,targetLang)!="")mt="hy";
                 modelWarning="所选模型不支持当前语言，已切换到通用模型";
                 try{File.WriteAllText(Settings,ModelChoice(mode,mt),Encoding.ASCII);}

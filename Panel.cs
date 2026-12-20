@@ -78,9 +78,9 @@ sealed class SubtitlePanel:Form {
         Bind(box,"离线模型","Offline models");body.Controls.Add(box);
         var voiceLabel=new Label{Left=13,Top=24,Width=81,Height=23};
         Bind(voiceLabel,"语音识别","Speech");box.Controls.Add(voiceLabel);
-        speech.SetBounds(96,20,360,27);
-        Choices(speech,new[]{"Whisper Large v3 Turbo（多语种 · 1.62 GB）","Whisper Small（多语种 · 0.49 GB）","Anime Whisper（仅日语 · 0.77 GB）"},
-            new[]{"Whisper Large v3 Turbo (multilingual, 1.62 GB)","Whisper Small (multilingual, 0.49 GB)","Anime Whisper (Japanese only, 0.77 GB)"});
+        speech.SetBounds(96,20,360,27);speech.DropDownWidth=420;
+        Choices(speech,new[]{"Whisper Large v3 Turbo（多语种 · 1.62 GB）","Whisper Small（多语种 · 0.49 GB）","Anime Whisper（仅日语 · 0.77 GB）","日语增强 · Turbo + SenseVoice（1.86 GB）"},
+            new[]{"Whisper Large v3 Turbo (multilingual, 1.62 GB)","Whisper Small (multilingual, 0.49 GB)","Anime Whisper (Japanese only, 0.77 GB)","Japanese Enhanced · Turbo + SenseVoice (1.86 GB)"});
         box.Controls.Add(speech);
         var translationLabel=new Label{Left=13,Top=55,Width=81,Height=23};
         Bind(translationLabel,"字幕翻译","Translation");box.Controls.Add(translationLabel);
@@ -141,7 +141,7 @@ sealed class SubtitlePanel:Form {
         full.CheckedChanged+=(s,e)=>{if(!syncing)host.Whole=full.Checked;};
         fast.CheckedChanged+=(s,e)=>{if(!syncing)host.Fast=fast.Checked;};
 
-        Place(new Label{Text="Kumo 2.3.7"},20,591,125,23);
+        Place(new Label{Text="Kumo 2.3.8"},20,591,125,23);
         var storage=new Button();AddButton(storage,"字幕存储…","Storage…",194,583,126);
         storage.Click+=(s,e)=>{try{SubtitleStorage.Show(host,this);}catch(Exception ex){MessageBox.Show(this,ex.Message,Ui.T("字幕存储","Subtitle storage"));}};
         var update=new Button();AddButton(update,"检查更新…","Check for updates…",329,583,161);
@@ -150,9 +150,7 @@ sealed class SubtitlePanel:Form {
         download.Click+=(s,e)=>{if(host.Downloading)host.StopDownload();else host.Install(null);};
         AddButton(import,"导入模型…","Import models…",194,620,126);
         import.Click+=(s,e)=>{
-            string translator=host.SpeechOnly?"":Host.TranslationFile(host.TranslationMode);
-            string description=Ui.T("选择含 "+(host.SpeechOnly?"":translator+" 及 ")+host.SpeechMode+" 语音模型目录的文件夹",
-                "Select the folder containing the "+host.SpeechMode+" speech model directory"+(host.SpeechOnly?"":" and "+translator)+".");
+            string description=ImportDescription(host.SpeechMode,host.TranslationMode,host.SpeechOnly,Ui.English);
             using(var dlg=new FolderBrowserDialog{Description=description}){
                 if(dlg.ShowDialog(this)==DialogResult.OK)host.Install(dlg.SelectedPath);
             }
@@ -163,6 +161,15 @@ sealed class SubtitlePanel:Form {
         AutoScaleDimensions=new SizeF(96F,96F);AutoScaleMode=AutoScaleMode.Dpi;
     }
 
+    internal static string ImportDescription(string speech,string translation,bool original,bool english){
+        string file=original?"":Host.TranslationFile(translation);
+        if(english){
+            string folders=speech=="duo"?"the turbo and sense subfolders":"the "+speech+" subfolder";
+            return "Select the folder containing "+folders+(original?"":" and "+file)+".";
+        }
+        string dirs=speech=="duo"?"turbo 和 sense 两个子目录":speech+" 子目录";
+        return "请选择包含 "+dirs+(original?"":"以及 "+file)+" 的文件夹。";
+    }
     void Bind(Control control,string zh,string en){
         localize.Add(()=>SetText(control,Ui.T(zh,en)));
     }

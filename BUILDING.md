@@ -1,10 +1,10 @@
-# Building Kumo Desktop 2.3.7 on Windows 10/11 x64
+# Building Kumo Desktop 2.3.8 on Windows 10/11 x64
 
 This repository contains source code for the Kumo caption companion and its packaging tools. It does not bundle the MPC-HC player, embedded Python, llama.cpp binaries, model weights, signing secrets or a standalone installer. Kumo-specific code is licensed under [GPLv3](COPYING.txt).
 
 The upstream [MPC-HC 2.8.6 source](https://github.com/clsid2/mpc-hc/tree/2.8.6) and third-party components have separate licenses. If distributing a binary, include the license notices and supply the corresponding source for the exact versions you distribute, including Kumo and MPC-HC. Review the licenses of each dependency before shipping. The optional SakuraLLM weights are restricted to non-commercial use.
 
-See the [bilingual README](README.md) for end-user instructions. The [2.3.7 test log](Kumo-2.3.7-Tests.txt) records the pre-publication build, including Linux and Mono checks. It does not establish real Windows playback or NVIDIA performance.
+See the [bilingual README](README.md) for end-user instructions. The [2.3.8 test log](Kumo-2.3.8-Tests.txt) records the pre-publication build, including Linux and Mono checks. It does not establish real Windows playback or NVIDIA performance.
 
 ## Building on Windows
 
@@ -15,7 +15,7 @@ Use native x64 Python 3.12, NSIS 3.11 Unicode, and a Developer Command Prompt wi
 3. Extract llama-server.exe, its DLLs and licenses from [llama.cpp b13335](https://github.com/ggml-org/llama.cpp/releases/download/b13335/llama-b13335-bin-win-cpu-x64.zip) to pkg/llama.
 4. Download [Microsoft VC++ x64](https://aka.ms/vs/17/release/vc_redist.x64.exe) to build/vc_redist.x64.exe. This stable URL can change. Verify the publisher's signature and the hash before packaging.
 5. Check that pkg/engine/mpc-hc64.exe, pkg/py/pythonw.exe, pkg/llama/llama-server.exe and build/vc_redist.x64.exe exist. Use a clean checkout. NSIS packages all files under pkg, including untracked files. Keep private media, playback history, credentials, and model weights outside that directory.
-6. Run the following from the source root in the Developer Command Prompt. The output is Kumo-2.3.7-Setup-x64.exe.
+6. Run the following from the source root in the Developer Command Prompt. The output is Kumo-2.3.8-Setup-x64.exe.
 
 ~~~bat
 python -m pip install --target pkg/py/Lib/site-packages --no-compile --only-binary :all: --no-deps -r requirements.txt
@@ -52,9 +52,25 @@ For independent distribution from a fork, configure your own HTTPS endpoint in u
 
 Only for a separately branded fork, set KUMO_SIGNING_KEY to an absolute private key path outside the checkout. In the fork, move the original public pin out of the way, then run `python updates/sign.py init` to create your own key pair or derive the public pin from an existing private key. Securely back up the private key, restrict access to it and commit only the public pin. The script refuses keys inside the checkout. Python signing needs cryptography. Never distribute the private key. To release a subsequent compatible build, keep the same pin and endpoint, increment all version labels including Host.cs assembly version and update notes.txt. Compile first, then run python updates/sign.py VERSION build/latest.json with the four-part assembly version. Package the bootstrapper from Ui.cs and updates/*.cs with build/latest.json embedded as resource release. See build/patch.sh for an example. Test against the original files of supported previous releases. Publish the tested feed together with a matching upgrade executable and release notes. The bootstrap executable has no Authenticode signature.
 
-For the 2.3.7 Linux cross-build, place the reference DLLs listed in build/ref.sh from the Microsoft.NETFramework.ReferenceAssemblies.net48 NuGet package (1.0.3, build/.NETFramework/v4.8/) in build/ref48/. The IPC endpoint uses a Windows message-only STATIC window. The host starts MPC-HC before creating the subtitle interface. The local startup.log records the failure stage, HRESULT, native error when available, and stack trace.
+For the 2.3.8 Linux cross-build, place the reference DLLs listed in build/ref.sh from the Microsoft.NETFramework.ReferenceAssemblies.net48 NuGet package (1.0.3, build/.NETFramework/v4.8/) in build/ref48/. The IPC endpoint uses a Windows message-only STATIC window. The host starts MPC-HC before creating the subtitle interface. The local startup.log records the failure stage, HRESULT, native error when available, and stack trace.
 
 On Windows the optional NVIDIA runtime is installed separately, using SHA-256 values from the CUDA 12.8.1 and cuDNN 9.10.2 redistribution manifests. Auto and gpu-both prefer CUDA recognition and try the CUDA translator when both runtimes are installed. Translation can use a partial layer offload to share an 8 GiB GPU. The gpu-mt setting keeps Whisper on the CPU. The gpu-asr setting runs Whisper on CUDA and translation on the CPU, even if the CUDA translation package is present. Missing GPU components fall back to the CPU. The CPU-only mode remains available. The same audio cache works with either device.
+
+## Japanese dialogue in 2.3.8
+
+Keep the language and the recognition model fixed when comparing translations. The original transcript remains on the ASR timeline. SakuraLLM in Natural mode can join a paused topic with a closely following predicate on the translated track. A separate source cache keeps earlier SRT exports intact.
+
+The Japanese gap pass reuses the existing Whisper weights and preserves sample offsets. It checks the original word times before restoring a clipped clause. Anime Whisper has no dependable word timestamps. Its recovery uses local Silero evidence near confirmed speech. The recognition copy never replaces playback audio. If two speakers appear to repeat a loanword, a joint pass can verify its spelling. It must preserve the first speaker and both timestamps. Suspicious sign-offs require an isolated check against the original speech.
+
+Sakura requests use a per-batch budget and a streaming repetition check. A line count alone cannot detect merged dialogue. After decoding, Kumo checks for multiple questions, actions or numbers that have moved in the same direction. An unusable batch is split near its middle, keeping question and reply together where possible. A retry uses the original Japanese for that group. It never permutes generated text. An isolated, incomplete comparative can receive lexical hints for both the degree and the demonstrative. The glossary and Faithful style take precedence over that pass. This safeguard does not require a new translation model.
+
+On retries, SakuraLLM retains the chosen style and glossary. Two otherwise identical labels exchanging their numbers trigger a separate check. For certain directly negated verbs, Kumo checks whether the Chinese still asserts the opposite action after the final attempt. Unresolved conflicts can fall back to that cue's original Japanese. These checks do not cover every form of negation.
+
+Japanese overlap context uses the timing of the last recognized turn and the next word, including recovered replies. A gap longer than four seconds stops context in either direction, even if the next slot has not finished recognition.
+
+When a seek interrupts a translation, SakuraLLM in Natural mode rechecks the first two displayed lines during backfill. Kumo translates them again if their context has changed. With Targeted review, Playback first and an empty glossary, Kumo may recheck a question at a boundary once the next line is available. If Japanese leaves the person implicit and two readings differ only over “I” or “you”, Kumo can leave that pronoun implicit in Chinese. It may still confuse speakers during overlapping dialogue.
+
+Japanese Enhanced uses locally verified Turbo files with a separate CPU pass by [SenseVoiceSmall](https://huggingface.co/FunAudioLLM/SenseVoiceSmall), Alibaba Group, FunASR / FunAudioLLM. The [sherpa-onnx export](https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17) by csukuangfj is downloaded only if selected. Weights are subject to the [FunASR Model Open Source License Agreement v1.1](https://github.com/modelscope/FunASR/blob/main/MODEL_LICENSE). No model weights are included. The ONNX adapter uses the runtime and NumPy already installed with Kumo. It checks token timing and voice evidence before adding a missing turn. If trimming a caption to fit a gap excludes a word's acoustic peak, that candidate is discarded. Turbo follows the selected device. GPU assistance does not start a second copy of SenseVoiceSmall.
 
 ## Interface language in 2.3.7
 
@@ -97,9 +113,9 @@ The host uses reviewed_ranges for quality playback and ranges for immediate play
 
 ### Upgrade tests
 
-From the repository root, run `bash build/sign237.sh` to build the companion, run the regression suites, sign the update and test the bootstrapper. This requires the local toolchain, Python test environment, matching external signing key, original 2.1 files under `build/before22/` and archived signed feeds `build/latest2213.json`, `build/latest230.json`, `build/latest231.json`, `build/latest232.json`, `build/latest233.json`, `build/latest234.json`, `build/latest235.json` and `build/latest236.json`. These fixtures and secrets are excluded from the source archive. The test creates disposable installations for 2.1, 2.2.13, 2.3.0, 2.3.1, 2.3.2, 2.3.3, 2.3.4, 2.3.5 and 2.3.6. It compares all nine updated files with pkg, checks rejection of tampered or older updates and retries after a blocked destination. To retest the signed release, run the compiled `build/UpdateTests237.exe` under the same Mono environment.
+From the repository root, run `bash build/sign238.sh` to build the companion, run the regression suites, sign the update and test the bootstrapper. This requires the local toolchain, Python test environment, matching external signing key, original 2.1 files under `build/before22/` and archived signed feeds `build/latest2213.json`, `build/latest230.json`, `build/latest231.json`, `build/latest232.json`, `build/latest233.json`, `build/latest234.json`, `build/latest235.json`, `build/latest236.json` and `build/latest237.json`. These fixtures and secrets are excluded from the source archive. The test creates disposable installations for 2.1, 2.2.13, 2.3.0, 2.3.1, 2.3.2, 2.3.3, 2.3.4, 2.3.5, 2.3.6 and 2.3.7. It compares all nine updated files with pkg, checks rejection of tampered or older updates and retries after a blocked destination. To retest the signed release, run the compiled `build/UpdateTests238.exe` under the same Mono environment.
 
-The optional `bash build/wine237.sh` test requires WROOT to point to a disposable Wine test environment, with Kumo and its runtime already installed. It replaces the test installation and resets test preferences. It requires Wine, Wine Mono, Xvfb, the signed 2.3.0, 2.3.1, 2.3.2, 2.3.3, 2.3.4, 2.3.5, 2.3.6 and 2.3.7 upgrades, the 2.1 and 2.2.13 fixtures and the test video. Keep this prefix separate from personal files. The test uses local update files and cached test subtitles.
+The optional `bash build/wine238.sh` test requires WROOT to point to a disposable Wine test environment, with Kumo and its runtime already installed. It replaces the test installation and resets test preferences. It requires Wine, Wine Mono, Xvfb, the signed 2.3.0, 2.3.1, 2.3.2, 2.3.3, 2.3.4, 2.3.5, 2.3.6, 2.3.7 and 2.3.8 upgrades, the 2.1 and 2.2.13 fixtures and the test video. Keep this prefix separate from personal files. The test uses local update files and cached test subtitles.
 
 ## Background playback in 2.2.13
 
@@ -131,12 +147,12 @@ Nearby unrecognized gaps up to two seconds each can share one retry when separat
 
 The existing gpu-mt split remains selectable. When all translation layers run on CUDA, its host dispatch threads share the end of the CPU affinity set with Whisper. The optional gpu-assist mode adds one isolated NVIDIA worker for pending audio. It needs the ASR runtime and the translation engine. The parent sends short float32 PCM windows to a local child using anonymous pipes. No PCM files or network endpoint are created. The helper checks available VRAM before loading and before work. It accepts new inference requests only during idle gaps in fully GPU-resident translation. An in-flight operation may finish as translation resumes. A helper failure returns its slot to the CPU queue.
 
-For Japanese or automatic speech selection and Chinese targets the translation cache revision changes to hy3-2212 and sakura-2212. Speech files and previous SRT exports are preserved. Only freshly recognized slots get the new pause alignment. The translator keeps instructions for speaker changes and negative speech acts, and checks suspicious questions, negative replies and echoes against the original context.
+For Japanese or automatic speech selection and Chinese targets, the translation cache keys in 2.3.8 use hy3-2212 or sakura-238. The speech keys use anime238 for Anime Whisper or jp238 for Japanese and Auto in other modes. Earlier SRT exports are preserved. The translator keeps instructions for speaker changes and negative speech acts, and checks suspicious questions, negative replies and echoes against the original context.
 
 
 ## Model selection
 
-The speech choices are turbo, asr and anime. The translator argument is hy or sakura, followed by the optional style, review and playback settings. Old choices keep their original engines. The download helper accepts a speech key alone for Hy-MT, a +sakura suffix for Sakura or +original for recognition alone. Changing the translator starts a separate translation cache. Identical speech keys, including the effective source language, share the transcription. SHA-256 values and repository revisions are pinned in pkg/download.py. No weights are bundled.
+The speech choices are turbo, asr, anime and duo. Anime and duo require Japanese or Auto. The translator argument is hy or sakura, followed by the optional style, review and playback settings. Old choices keep their original engines. The download helper accepts a speech key alone for Hy-MT, a +sakura suffix for Sakura or +original for recognition alone. Changing the translator starts a separate translation cache. Identical speech keys, including the effective source language, share the transcription. SHA-256 values and repository revisions are pinned in pkg/download.py. No weights are bundled.
 
 [Anime Whisper](https://huggingface.co/litagin/anime-whisper) uses the [quantumcookie CTranslate2 INT8 conversion](https://huggingface.co/quantumcookie/anime-whisper-ct2-int8) for Japanese. Both cards list MIT. This two-layer decoder cannot use the converted alignment-head configuration. The recognizer uses independent Silero intervals, no initial prompt, no word alignment and no timestamp tokens.
 

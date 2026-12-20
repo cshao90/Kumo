@@ -5,11 +5,16 @@ import urllib.request,urllib.error
 from http.client import IncompleteRead
 sys.path.insert(0,str(Path(__file__).resolve().parent))
 from common import atomic,ROOT,write_state
-ASR={'asr':'Systran/faster-whisper-small/resolve/536b0662742c02347bc0e980a01041f333bce120',
+ASR={'duo':'csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/resolve/2365baeacb507f821a0c8120fcee3d484dba7a07',
+     'asr':'Systran/faster-whisper-small/resolve/536b0662742c02347bc0e980a01041f333bce120',
      'anime':'quantumcookie/anime-whisper-ct2-int8/resolve/7e132355e4f7f15640efe9bdebe13ee55fafe02e',
      'turbo':'mobiuslabsgmbh/faster-whisper-large-v3-turbo/resolve/0a363e9161cbc7ed1431c9597a8ceaf0c4f78fcf'}
 # Keep this manifest in the signed script. Existing updaters only admit
 # nine files, including the two original recognition model manifests.
+SENSE_HASHES={
+    'model.int8.onnx':'c71f0ce00bec95b07744e116345e33d8cbbe08cef896382cf907bf4b51a2cd51',
+    'tokens.txt':'f449eb28dc567533d7fa59be34e2abca8784f771850c78a47fb731a31429a1dc',
+}
 ANIME_HASHES={
     'config.json':'a9306624f5ec14270a014b647e5c316b6e03a662c369758d1b90697a7b0655b9',
     'preprocessor_config.json':'7ccc62c6f2765af1f3b46c00c9b5894426835a05021c8b9c01eecb6dfb542711',
@@ -25,7 +30,8 @@ SAKURA_URL='SakuraLLM/Sakura-7B-Qwen2.5-v1.0-GGUF/resolve/24393225dfab4750c6fb9e
 SAKURA_HASH='30e82ca13bc1e321f4f7b77459d533d483d46200522dc5c31eef9d2f2a6335d6'
 HOST='https://huggingface.co/'
 CHUNK=24_000_000
-SIZES={'turbo/model.bin':1617884929,'asr/model.bin':483546902,'anime/model.bin':767556793,
+SIZES={'sense/model.int8.onnx':239233841,'sense/tokens.txt':315894,
+       'turbo/model.bin':1617884929,'asr/model.bin':483546902,'anime/model.bin':767556793,
        MT_FILE:5145531232,SAKURA_FILE:4250298208}
 
 # NVIDIA Windows redistributable manifests for CUDA 12.8.1 and cuDNN 9.10.2.
@@ -187,7 +193,8 @@ def translation_file(mt):
     return MT_FILE,MT_URL,MT_HASH
 
 def files(mode,mt='hy'):
-    speech,mt=selection(mode,mt)
+    requested,mt=selection(mode,mt)
+    speech='turbo' if requested=='duo' else requested
     if speech=='anime':
         hashes=ANIME_HASHES
     else:
@@ -195,6 +202,9 @@ def files(mode,mt='hy'):
         hashes={name:digest for digest,name in entries}
     for name,digest in hashes.items():
         yield speech+'/'+name,ASR[speech]+'/'+name,digest
+    if requested=='duo':
+        for name,digest in SENSE_HASHES.items():
+            yield 'sense/'+name,ASR[requested]+'/'+name,digest
     yield translation_file(mt)
 
 def verified(path,digest):
@@ -332,6 +342,7 @@ def install(base,mode,state,local=None):
         if original and name==MT_FILE:continue
         target=folder/name
         title={MT_FILE:'Hy-MT3-7B',SAKURA_FILE:'Sakura-7B'}.get(name,
+                'SenseVoiceSmall' if name.startswith('sense/') else
                 'Anime Whisper' if speech=='anime' else '语音模型')
         last=0
         def report(n,total,label):
@@ -359,6 +370,13 @@ def install(base,mode,state,local=None):
             fetch(target,HOST+url,digest,SIZES.get(name,0),report)
         stat=target.stat()
         manifest[name]=[stat.st_size,stat.st_mtime_ns,digest]
+    if speech=='duo':
+        # Both selections use the same verified Turbo files. Do not replace
+        # cached translation fingerprints with SenseVoice entries.
+        plain=folder/'turbo.ready'
+        shared=model_index(plain)
+        shared.update({k:v for k,v in manifest.items() if k.startswith('turbo/')})
+        atomic(plain,json.dumps(shared))
     atomic(marker,json.dumps(manifest))
     write_state(state,'模型已就绪',progress=100,done=True)
 

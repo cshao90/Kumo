@@ -8,12 +8,14 @@ from contextlib import ExitStack
 sys.path.insert(0,str(Path(__file__).resolve().parent))
 from common import atomic,write_state,timestamp,Performance
 from contextual import Translator,Jumped,target_name,TARGETS,RAW,shorten_loop,is_outro,canonical
-from contextual import outro_kinds,repetition_count
+from contextual import outro_kinds,repetition_count,sakura_clauses,_JA_PERSON
 from download import check,gpu_directory,gpu_ready,translation_cuda
 SPAN=18
 AHEAD=5
 RATE=16000
 RECALL='speech236'
+ANIME_REVISION='anime238'
+JP_TIMING_REVISION='jp238'
 # Tuned from WhisperJAV's native profiles for 18 s streaming slots. Use
 # shorter padding, but avoid chopping continuous speech every 6 seconds.
 SILERO_MAIN=dict(threshold=.50,min_speech_duration_ms=120,max_speech_duration_s=12.0,
@@ -52,7 +54,14 @@ def anime_regions(audio,offset,lo,hi,recovery):
 def anime_windows(audio,offset,lo,hi):
     pad=round(SILERO_RETRY['speech_pad_ms']*RATE/1000)
     for a,b,first,last in anime_regions(audio,offset,lo,hi,False):
-        clip=audio[max(first,a-pad):min(last,b+pad)]
+        left,right=max(first,a-pad),min(last,b+pad)
+        # After a long gap the recurrent detector can wake up on the
+        # second syllable of a noun. Preserve the weak onset in the
+        # recognizer input, keeping the detected display times intact.
+        if a-first>=2*RATE and b-a>=.50*RATE and last-b>=.45*RATE:
+            left=a-round(.42*RATE)
+            right=b+round(.30*RATE)
+        clip=audio[left:right]
         yield (lift_quiet_audio(clip),max(lo,round(offset+a/RATE,3)),
                min(hi,round(offset+b/RATE,3)))
 
@@ -175,8 +184,319 @@ def dialogue_copy(x):
     return level_dialogue(out[n:-n]*(2./3.))
 
 def unreliable_anime(segments):
-    return any(s.no_speech_prob>.42 or s.avg_logprob<-.85
+    return any(getattr(s,'no_speech_prob',0.)>.42 or getattr(s,'avg_logprob',0.)<-.85
                or getattr(s,'compression_ratio',0)>=2.4 for s in segments)
+
+def uncertain_sound(segment):
+    """Weak repeated vowel noises, not ordinary replies or spoken words."""
+    if getattr(segment,'avg_logprob',0.)>-.80:return False
+    text=canonical(getattr(segment,'text',''))
+    return bool(re.fullmatch(r'([あぁアァうぅウゥ])(?:[っッ]?\1)+[っッ]?|[くぐふはクグフハ][っッ]',text))
+
+def quiet_reply_copy(audio):
+    """Limit gain changes near transients. Never raise digital silence."""
+    import numpy as np
+    if len(audio)<RATE//4:return audio
+    width=RATE//20
+    peaks=np.maximum.reduceat(np.abs(audio),np.arange(0,len(audio),width))
+    local=np.lib.stride_tricks.sliding_window_view(np.pad(peaks,(2,2)),5).max(axis=1)
+    gains=np.where(local>.0005,np.clip(.35/np.maximum(.001,local),1.,18.),1.)
+    envelope=np.interp(np.arange(len(audio)),np.arange(len(gains))*width+width//2,gains)
+    return (audio*envelope).astype('f')
+
+def covered_anime_sound(start,end,events,*,denoised):
+    """Avoid spending another full encoder pass on one short noise burst.
+
+    Noise suppression gets a second chance on real words and long speech.
+    A new onset or a substantially longer stretch of voice always wins.
+    """
+    for a,b,noise in events:
+        if denoised and (not noise or b-a>.90):continue
+        if start<a-.07 or end>b+.07 or b-a>2.:continue
+        overlap=min(end,b)-max(start,a)
+        # Two Silero hops of padding can be most of a short sound. Never
+        # treat a new neighbouring burst as the same event.
+        if overlap>=.84*(end-start) or (noise and overlap>=max(.16,end-start-.064)-1e-6):return True
+    return False
+
+def anime_mimic(text,segments,duration):
+    """Slow, low-confidence repeated sound syllables with no lexical cue."""
+    if duration<2. or not segments or any(getattr(s,'avg_logprob',0)>-.5 for s in segments):return False
+    key=canonical(text)
+    # A nasal mora inside an onomatopoeia can look like a particle.
+    # Require a long repeated pattern, pauses and no lexical evidence.
+    if (duration>=3. and len(key)<=2.*duration and re.fullmatch(r'([ぁ-ん]{2})\1{3,}',key)
+            and all(ch in SOUND_KANA or ch=='も' for ch in key)
+            and text.count('…')>=2 and not re.search('[?!！？]',text)
+            and key[:2] not in JA_REPLIES and not _EVIDENCE_RE.search(text)):return True
+    if len(key)>1.65*duration or re.search(r'[?？]',text):return False
+    # In a contracted sound such as に + small ゃ, the に is part of
+    # the same syllable. Do not count it as a grammatical particle.
+    if re.fullmatch(r'([ぁ-ん]に[ゃゅょ])\1{1,3}',key):return True
+    if _has_evidence_of_language(text):return False
+    return bool(re.fullmatch(r'([ぁ-ん]{2,4})\1{1,3}',key) and key[:len(key)//2] not in JA_REPLIES)
+
+def anime_quiet_replies(audio,offset,lo,hi,rows):
+    """Restart Silero on short holes between confirmed dialogue.
+
+    The recurrent detector sometimes tracks a loud voice and completely
+    misses a quiet reply. Only decode a sustained new voice away from the
+    edges of a known cue. A scene of music alone cannot enable this pass.
+    """
+    if not rows:return
+    import numpy as np
+    from faster_whisper.vad import get_vad_model
+    cursor=lo
+    previous=None
+    for row in [*rows,(hi,hi,'')]:
+        start,end,text=row
+        left=cursor
+        cursor=max(cursor,end)
+        prior=previous
+        previous=row
+        if not .72<=start-left<=4.5:continue
+        if not any(r and len(canonical(r[2]))>=3 and r[1]-r[0]>=.48 for r in (prior,row)):continue
+        a=max(0,round((left-offset)*RATE))
+        b=min(len(audio),round((start-offset)*RATE))
+        clip=audio[a:b]
+        if len(clip)<.70*RATE or not background_present(clip):continue
+        boosted=quiet_reply_copy(clip)
+        scores=get_vad_model()(np.pad(boosted,(0,(-len(boosted))%512)))
+        voiced=np.flatnonzero(scores>=.55)
+        minimum,peak=9,.70
+        if len(voiced)<minimum:
+            # Starting the detector in silence sometimes misses a whisper.
+            # Let only Silero see up to one second of the preceding turn.
+            # None of that audio is decoded as part of the new reply.
+            context=min(32,a//512)
+            if not prior or context<16:continue
+            warm=quiet_reply_copy(audio[a-context*512:b])
+            scores=get_vad_model()(np.pad(warm,(0,(-len(warm))%512)))[context:]
+            voiced=np.flatnonzero(scores>=.55)
+            minimum,peak=12,.80
+        if len(voiced)<minimum:continue
+        parts=np.split(voiced,np.flatnonzero(np.diff(voiced)>6)+1)
+        for index,part in enumerate(parts):
+            if len(part)<minimum or scores[part].max()<peak:continue
+            first,last=int(part[0])*512,min(len(clip),int(part[-1]+1)*512)
+            if prior and first<.09*RATE:continue
+            if text and len(clip)-last<.064*RATE and last-first<.48*RATE:continue
+            # A second speaker may start before the main pass detected
+            # them. Never claim the edge of that neighbour or the next slot.
+            x=left+first/RATE
+            y=min(start,left+last/RATE)
+            if y-x<.24:continue
+            prev_end=int(parts[index-1][-1]+1)*512 if index else 0
+            next_start=int(parts[index+1][0])*512 if index+1<len(parts) else len(clip)
+            isolated=(.32*RATE<=last-first<=.80*RATE and
+                      first-prev_end>=.38*RATE and next_start-last>=.32*RATE)
+            if isolated:
+                # Preserve weak onsets and normalize just this copy, when
+                # both flanks are clear of every other detected voice.
+                band=clip[max(prev_end,first-round(.70*RATE)):min(next_start,last+round(.55*RATE))]
+                band=quiet_reply_copy(band)
+            else:
+                band=clip[max(prev_end,first-round(.32*RATE)):min(next_start,last+round(.24*RATE))]
+            yield band,round(x,3),round(y,3)
+
+ACKNOWLEDGEMENTS=frozenset(('はい','ええ','いや','いえ','いいえ','うん','そう','ううん','いえいえ','はあい','なるほど','ちがう'))
+
+def _bracket_reply(whole,previous,following):
+    """Extract a short acknowledgement, never a new claim or actor.
+
+    Both flanks must match the independent decodes. At file start there
+    is only a right flank, so require a longer, unique match there.
+    """
+    def key(text):
+        return canonical(text).translate(str.maketrans('ぁぃぅぇぉ','あいうえお'))
+    seq,left,right=map(key,(whole,previous,following))
+    if (len(right)<(5 if left else 9) or not seq.startswith(left)
+            or left and (len(left)<5 or seq.count(left)!=1)):return ''
+    if (not left and len(right)>=10 and right[-1] in 'なよね' and seq.endswith(right[:-1])):
+        # A trailing particle can disappear when the full sentence is
+        # replayed. It is not part of the answer or the required prefix.
+        right=right[:-1]
+    if not seq.endswith(right) or seq.count(right)!=1:return ''
+    answer=seq[len(left):-len(right)]
+    if not 2<=len(answer)<=6 or answer in left or answer in right:return ''
+    if answer not in ACKNOWLEDGEMENTS:
+        mid=len(answer)//2
+        if mid<2 or answer[:mid]!=answer[mid:] or answer[:mid] not in ACKNOWLEDGEMENTS:return ''
+    if (previous and answer.startswith(left[-2:])) or answer.endswith(right[:2]):return ''
+    if re.search(r'[?？]',whole) or japanese_clean(answer)!=answer:return ''
+    return answer
+
+def anime_bound_reply(audio,offset,lo,hi,rows,holes,decode):
+    """A single natural-context retry for a VAD-supported empty answer.
+
+    Use only original samples and no text prompt. Neither anchor's words
+    or display times can be changed by this pass.
+    """
+    for a,b in holes:
+        if not .35<=b-a<=1.8 or any(x<b and a<y for x,y,_ in rows):continue
+        lead=next((r for r in reversed(rows) if r[1]<=a),None)
+        tail=next((r for r in rows if b<=r[0]),None)
+        if not tail or tail[0]-b>1.25 or tail[1]-tail[0]<1.:continue
+        before=lead[2] if lead else ''
+        if lead:
+            if a-lead[1]>1.25 or a-lead[0]>4 or len(canonical(before))<5:continue
+        elif lo>0 or a>.4 or b-a<.65:continue
+        if len(canonical(tail[2]))<(5 if lead else 9):continue
+        # Avoid assigning one answer to either of two plausible onsets.
+        if sum(1 for x,y in holes if x>=(lead[1] if lead else lo) and y<=tail[0])!=1:continue
+        left=max(lo,(lead[0] if lead else a)-.32)
+        right=min(hi,tail[1]+.20)
+        if right-left>9:continue
+        clip=audio[max(0,round((left-offset)*RATE)):round((right-offset)*RATE)]
+        parts=decode(lift_quiet_audio(clip))
+        if len(parts)!=1 or parts[0].avg_logprob<-.4 or parts[0].no_speech_prob>.25:break
+        whole=parts[0].text.strip()
+        if is_outro(whole) or outro_kinds(whole) or shorten_loop(whole)!=whole:break
+        answer=_bracket_reply(whole,before,tail[2])
+        if answer:return merge_anime_retries(rows,[[a,b,answer]])
+        break
+    return rows
+
+def anime_clipped_words(audio,offset,rows,decode):
+    """Recheck impossibly fast lexical cues in the gaps between two turns.
+
+    A late onset and an early offset can reduce an entire soft question
+    to a few frames. Require voice on *both* sides and a matching core
+    in an independent reading. The boosted signal is for Silero only.
+    """
+    import numpy as np
+    for i in range(1,len(rows)-1):
+        a,b,text=rows[i]
+        key=canonical(text)
+        if b-a>.32 or len(key)<max(3,12*(b-a)) or key in JA_REPLIES:continue
+        left=max(rows[i-1][1],a-2.)
+        right=min(rows[i+1][0],b+1.)
+        if a-left<.65 or right-b<.55:continue
+        clip=audio[max(0,round((left-offset)*RATE)):round((right-offset)*RATE)]
+        if len(clip)<RATE or not background_present(clip):continue
+        from faster_whisper.vad import get_vad_model
+        probe=quiet_reply_copy(clip)
+        scores=get_vad_model()(np.pad(probe,(0,(-len(probe))%512)))
+        start,end=round((a-left)/.032),round((b-left)/.032)
+        voiced=np.flatnonzero(scores>=.50)
+        head=voiced[voiced<start-4]
+        tail=voiced[voiced>=end+4]
+        if len(head)<3 or len(tail)<5 or scores[head].max()<.68 or scores[tail].max()<.70:continue
+        if not np.any((voiced>=start-4)&(voiced<end+4)):continue
+        first=round(max(left,left+.032*int(head[0])-.05),3)
+        last=round(min(right,left+.032*int(tail[-1])+.11),3)
+        # Voice alone does not indicate a continuation. A strong change
+        # of speaker on either side vetoes this repair before decoding.
+        if voice_change(audio,offset,first,a,a,b) or voice_change(audio,offset,a,b,b,last):continue
+        # One extra call per slot at most. No alignment or preceding prompt.
+        parts=decode(lift_quiet_audio(clip))
+        if len(parts)!=1 or parts[0].avg_logprob<-.55 or parts[0].no_speech_prob>.3:break
+        alt=parts[0].text.strip()
+        other=canonical(alt)
+        if (other.count(key)!=1 or is_outro(alt) or outro_kinds(alt) or shorten_loop(alt)!=alt
+                or japanese_clean(alt)!=alt or re.search(r'[。？?!！].',alt)
+                or bool(re.search(r'[？?]',text))!=bool(re.search(r'[？?]',alt))):break
+        before,after=other.split(key)
+        if not (0<len(before)<=6 and 0<len(after)<=5):break
+        if re.search(r'ない|なかった|ません|嫌|いや|だめ|ダメ|私|僕|俺|君|彼|あなた|お前|[0-9一二三四五六七八九十]',before+after):break
+        if any(len(w)>=2 and w in canonical(r[2]) for w,r in ((before,rows[i-1]),(after,rows[i+1]))):break
+        replacement=[first,last,alt]
+        merged=merge_anime_retries(rows[:i]+rows[i+1:],[replacement])
+        if replacement in merged:return merged
+        break
+    return rows
+
+def anime_link(audio,offset,rows,confidence,decode):
+    """Check a weak linking word from both sides of a long pause.
+
+    Amplifying every peak can mask a word under a transient. Use the
+    original levelled signal here. Both readings must independently keep
+    their entire neighbouring utterance and agree on just one link.
+    """
+    import numpy as np
+    from faster_whisper.vad import get_vad_model
+    for i in range(1,len(rows)):
+        x,a,left=rows[i-1]
+        b,y,right=rows[i]
+        if not 1.6<=b-a<=4. or y-x>7.:continue
+        if any(confidence.get(tuple(row)) is None or confidence[tuple(row)]<-.35 for row in rows[i-1:i+1]):continue
+        start,end=canonical(left),canonical(right)
+        if (len(start)<6 or len(end)<4 or len(left)+len(right)>38
+                or re.search(r'[?!？！「」『』]',left+right)):continue
+        gap=audio[max(0,round((a-offset)*RATE)):round((b-offset)*RATE)]
+        if not background_present(gap):continue
+        probs=get_vad_model()(np.pad(gap,(0,(-len(gap))%512)))
+        peaks=np.flatnonzero(probs>=.30)
+        if len(peaks)<5:continue
+        candidates=[]
+        for hit in np.split(peaks,np.flatnonzero(np.diff(peaks)>3)+1):
+            if len(hit)<5 or probs[hit].max()<.60:continue
+            u=round(a+int(hit[0])*.032,3)
+            v=round(a+(int(hit[-1])+1)*.032,3)
+            if u-a>=.36 and b-v>=.38 and .16<=round(v-u,3)<=.70:
+                candidates.append((u,v))
+        if len(candidates)!=1:continue
+        u,v=candidates[0]
+        def hear(first,last):
+            clip=audio[max(0,round((first-offset)*RATE)):round((last-offset)*RATE)]
+            parts=decode(lift_quiet_audio(clip))
+            if len(parts)!=1 or parts[0].avg_logprob<-.30 or parts[0].no_speech_prob>.20:return ''
+            text=parts[0].text.strip()
+            if re.search(r'[?？!！「」『』]',text) or is_outro(text) or outro_kinds(text):return ''
+            return canonical(text)
+        # Reject a missing subject or changed negative even when the last
+        # few words match. Never introduce a new actor or a verb.
+        before=hear(max(x-.40,rows[i-2][1] if i>1 else offset),v+.10)
+        if not before.startswith(start):break
+        link=before[len(start):]
+        if (link not in ('けど','けれど','だけど','でも','しかし','だから','そして','それで','なのに','ところが')
+                or start.endswith(link) or end.startswith(link)):break
+        after=hear(u-.32,min(y+.24,rows[i+1][0] if i+1<len(rows) else y+.24))
+        if after!=link+end:break
+        return rows[:i]+[[round(u-.08,3),round(v+.16,3),link]]+rows[i:]
+    return rows
+
+def anime_echo(audio,offset,rows,confidence,decode):
+    """Check an uncertain repeated loanword against the two original turns.
+
+    Only spelling may change. The first speaker, both times and every
+    surrounding word of the second speaker must remain as heard.
+    """
+    from difflib import SequenceMatcher
+    for i in range(1,len(rows)):
+        x,y,prior=rows[i-1]
+        a,b,line=rows[i]
+        strong=confidence.get((x,y,prior))
+        weak=confidence.get((a,b,line))
+        if strong is None or weak is None or not (-.35<=strong and -.80<=weak<=-.40 and strong-weak>=.15):continue
+        if not (0<=a-y<=.44 and 1.<=y-x and 1.<=b-a and b-x<=7.5):continue
+        word=re.search(r'(?<![ァ-ヶー])([ァ-ヶー]{5,14})(?:みたいな?|みたいに|とかね?|って|という|だよ|です|なんです)[。、…]?$',prior)
+        echo=re.fullmatch(r'([ァ-ヶー]{5,14})([、,，…].+)',line)
+        if not word or not echo:continue
+        first,second=word[1],echo[1]
+        if (first==second or first[-2:]!=second[-2:] or abs(len(first)-len(second))>1
+                or SequenceMatcher(None,first,second).ratio()<.63):continue
+        # Names, corrections, quotations and lists are particularly prone
+        # to false agreement. Do not normalize these.
+        if (re.search(r'[「」『』・0-9０-９]|さん|さま|様|先生|違[うい]|じゃな|ではな|なくて|いや|訂正',prior+line)
+                or re.search(r'[ァ-ヶー]{3}',prior[:word.start()]+echo[2])
+                or len(canonical(echo[2]))<5):continue
+        if voiced_seconds(a,min(b,a+.85),audio,offset,.42)<.16:continue
+        left=max(0,round((x-offset-.20)*RATE))
+        right=round((b-offset+.20)*RATE)
+        # At most one joint pass. No term or preceding text is prompted.
+        parts=decode(lift_quiet_audio(audio[left:right]))
+        if (len(parts)!=1 or parts[0].avg_logprob<max(-.32,weak+.15) or parts[0].no_speech_prob>.15):break
+        whole=parts[0].text.strip()
+        if whole.count(first)!=2 or not re.search(r'[。？！?!、…]'+re.escape(first)+r'[。、,，…]',whole):break
+        def key(s):
+            return canonical(s).translate(str.maketrans('ぁぃぅぇぉ','あいうえお'))
+        fixed=first+echo[2]
+        anchors=[key(prior)]
+        if anchors[0].endswith('みたいな'):anchors.append(anchors[0][:-1])
+        if key(whole) not in [v+key(fixed) for v in anchors]:break
+        return rows[:i]+[[a,b,fixed]]+rows[i+1:]
+    return rows
 
 def anime_retries(audio,offset,lo,hi,rows):
     """Only re-decode supported, uncovered speech. Do not cross another turn."""
@@ -244,6 +564,9 @@ def speech_gaps(audio,offset,lo,hi,rows):
                 a=max(0,round((max(left,start-pad)-offset)*RATE))
                 b=min(len(audio),round((min(right,end+pad)-offset)*RATE))
                 if b>a:hits.append((a,b))
+    return _merge_speech_spans(hits)
+
+def _merge_speech_spans(hits):
     # Join overlapping padding, but do not discard shorter replies.
     merged=[]
     for a,b in sorted(hits):
@@ -251,6 +574,27 @@ def speech_gaps(audio,offset,lo,hi,rows):
             merged[-1]=(merged[-1][0],max(b,merged[-1][1]))
         else:merged.append((a,b))
     return merged
+
+def japanese_gaps(audio,offset,lo,hi,rows,gaps):
+    """Recover soft turns missed by the long-running Silero state.
+
+    Re-run only the detector with local gain. Add a non-overlapping voice
+    core to the ordinary retry list before grouping it. The decoder still
+    hears original speech in chronological order and on its native clock.
+    """
+    additions=[]
+    for _,start,end in anime_quiet_replies(audio,offset,lo,hi,rows):
+        if end-start<.32:continue
+        a,b=round((start-offset)*RATE),round((end-offset)*RATE)
+        if any(min(b,y)-max(a,x)>.15*(b-a) for x,y in gaps):continue
+        left=max([lo]+[y for x,y,_ in rows if y<=start])
+        right=min([hi]+[x for x,y,_ in rows if x>=end])
+        # A rounded detector peak must not reach into the next speaker.
+        if any(x<end and y>start for x,y,_ in rows):continue
+        u=max(0,round((max(left,start-.32)-offset)*RATE))
+        v=min(len(audio),round((min(right,end+.24)-offset)*RATE))
+        if v>u:additions.append((u,v))
+    return _merge_speech_spans(gaps+additions) if additions else gaps
 
 def retry_windows(gaps):
     """Share one Whisper encode across nearby short misses, in sample time."""
@@ -267,24 +611,204 @@ def retry_windows(gaps):
             batch.append((a,b))
     if batch:yield batch
 
+def dialogue_windows(gaps):
+    """Share a Japanese gap decode while retaining the intervening audio.
+
+    The regular slots are 18 seconds. Never turn the gap list into a
+    compressed waveform or join the trailing and leading edges of a seek.
+    Every original island is still checked separately at its own time.
+    """
+    batch=[]
+    for a,b in gaps:
+        # A brief reply across several seconds of *already transcribed*
+        # conversation is often dropped by the longer decode. Keep a
+        # complete answer of its own apart from that distant utterance.
+        separate=(batch and .36*RATE<=b-a<=RATE and a-batch[-1][1]>3*RATE
+                  and batch[-1][1]-batch[-1][0]>=1.5*RATE)
+        if batch and (separate or a-batch[-1][1]>4*RATE or b-batch[0][0]>20*RATE):
+            yield batch
+            batch=[]
+        batch.append((a,b))
+    if batch:yield batch
+
+def _lexical_words(segment):
+    # Some alignments contain only the time bounds of a phrase. Use the
+    # original segment text in that case. Never concatenate a partial list.
+    words=getattr(segment,'words',None) or ()
+    return words if all(isinstance(getattr(w,'word',None),str) for w in words) else ()
+
+def _implausible_retry_token(segment,length):
+    """A long single-token phrase sometimes extends beyond all input.
+
+    This checks the full decoded waveform, not the individual VAD island
+    within it. A clipped but genuine phrase can span several islands.
+    """
+    words=_lexical_words(segment)
+    if not words or len(words)!=1:return False
+    w=words[0]
+    probability=getattr(w,'probability',None)
+    if probability is None or probability>=.35 or w.end<=length+.08:return False
+    key=canonical(w.word)
+    return (len(key)>=7 and len(key)>18*length and
+            bool(re.fullmatch(r'[ぁ-んァ-ヶー]+',key)))
+
+def collapsed_alignment(segment,origin,audio,offset):
+    """Reject a guessed multi-syllable phrase attached to an unvoiced edge.
+
+    The encoder can report almost zero no-speech probability on breath.
+    Do not use that probability alone. Check the early token scores, the
+    number of missing time spans, syllable rate and a fresh local VAD.
+    """
+    score=getattr(segment,'avg_logprob',None)
+    if audio is None or score is None or score>-.80:return False
+    words=[w for w in _lexical_words(segment) if canonical(w.word)]
+    if len(words)<3 or sum(w.end<=w.start+.005 for w in words)<2:return False
+    weak=[getattr(w,'probability',None) for w in words[:2]]
+    if not any(p is not None and p<.18 for p in weak):return False
+    key=canonical(''.join(w.word for w in words))
+    if len(key)<5 or not re.fullmatch(r'[ぁ-んァ-ヶー]+',key):return False
+    a,b=origin+words[0].start,origin+words[-1].end
+    if b-a>.85 or len(key)<9*(b-a):return False
+    return voiced_seconds(a,b,audio,offset,.28)<.064
+
+def speculative_verb(segment):
+    # An inflection can have near-certain probability even if the decoder
+    # guessed the entire action. Never insert a very low-confidence stem
+    # as a new Japanese turn on the strength of its suffix alone.
+    words=_lexical_words(segment)
+    if not words or len(words)!=2 or getattr(segment,'avg_logprob',0.)>-.55:return False
+    first,last=words
+    p=getattr(first,'probability',None)
+    if p is None or p>=.01 or first.end-first.start<.48:return False
+    if last.end-first.start<.9 or not re.fullmatch(r'[一-龯][ぁ-ん]{0,2}',canonical(first.word)):return False
+    return canonical(last.word) in ('る','った','た','ます','て','う','ろ','い','き','く','す','たい')
+
 def retry_rows(segments,window,audio,offset,lo,hi,lang):
     """Assign each word to its own gap, never to the intervening context."""
     left,right=window[0][0],window[-1][1]
     origin=offset+left/RATE
+    if lang=='ja':
+        segments=[s for s in segments if not (speculative_verb(s) or collapsed_alignment(s,origin,audio,offset))]
     for a,b in window:
         short=(b-a)<RATE*.52
         confident=[s for s in segments if s.no_speech_prob<=(.42 if short else .60)
                    and s.avg_logprob>=(-.78 if short else -1.0)
                    and getattr(s,'compression_ratio',0)<2.4
+                   and not (lang=='ja' and (uncertain_sound(s) or _implausible_retry_token(s,(right-left)/RATE)))
                    # Without word timestamps an entire segment from another
                    # speaker must not be squeezed into a short gap.
-                   and (len(window)==1 or s.words or
+                   and (len(window)==1 or _lexical_words(s) or
                         (s.start>=(a-left)/RATE-.04 and s.end<=(b-left)/RATE+.04))]
         # phrases clips by word midpoint before grouping, so two replies
         # never become a single cue across an already covered interval.
         start,end=max(lo,offset+a/RATE),min(hi,offset+b/RATE)
         for row in phrases(confident,origin,start,end,audio[left:right],lang):
             if shorten_loop(row[2])==row[2]:yield row
+
+def _confirmed_boundary(part,following,known,origin,start,end,finish,audio,offset):
+    """A missing phrase can make the next line start much too early.
+
+    Reclaim its leading time only when both decodes agree on the full
+    following line and its ending. Never shorten a different speaker's
+    words to fit a guess from the retry.
+    """
+    words=_lexical_words(following)
+    if not words or following.avg_logprob<-.65 or following.no_speech_prob>.30:
+        return
+    key=canonical(''.join(w.word for w in words))
+    if len(key)<5 or len(words)<3 or len(part.words)<3:return
+    if not -.001<=origin+words[0].start-end<=.12:return
+    if any(w.start>w.end or w.end-w.start>1.65 for w in words):return
+    if any(w.start-v.end>.42 for v,w in zip(words,words[1:])):return
+    if any(sum(getattr(w,'probability',0) or 0 for w in seq)<len(seq)*.70
+           for seq in (part.words,words)):return
+    overlap=[i for i,(x,y,_) in enumerate(known) if x<end-.001 and y>start+.001]
+    if len(overlap)!=1:return
+    i=overlap[0]
+    x,y,text=known[i]
+    if (not start+.09<=x or not .25<=end-x<=1.55 or y-end<.5 or y>finish+.001
+        or abs(y-origin-words[-1].end)>.17 or canonical(text)!=key):return
+    if audio is None or voiced_seconds(x,end,audio,offset,.45)<.16:return
+    return i
+
+def intact_replies(extra,segments,window,known,audio,offset,lo,hi):
+    """Keep a supported Japanese phrase if VAD only found a word inside it.
+
+    A batched retry includes the audio between several speech islands. The
+    islands can belong to the same sentence. Only extend a timed word that
+    passed retry_rows. An overlapping line must be independently confirmed
+    at a corrected boundary. Never extend past another speaker or slot.
+    """
+    if len(window)<2 or not extra:return extra
+    first,last=window[0][0],window[-1][1]
+    origin=offset+first/RATE
+    finish=min(hi,offset+last/RATE)
+    out=extra[:]
+    for index,part in enumerate(segments):
+        words=_lexical_words(part)
+        if (not words or len(words)<2 or part.avg_logprob<-.72 or part.no_speech_prob>.38
+            or getattr(part,'compression_ratio',0)>=2.4):continue
+        # A long time jump between words is not a recoverable clipped phrase.
+        if any(w.end<w.start or w.end-w.start>1.65 for w in words):continue
+        if any(b.start-a.end>.50 for a,b in zip(words,words[1:])):continue
+        a,b=origin+words[0].start,origin+words[-1].end
+        if a<max(lo,origin)-.001 or b>finish+.001 or not .28<=b-a<=4.5:continue
+        full=''.join(w.word for w in words).strip()
+        key=canonical(full)
+        if (not 3<=len(key)<=32 or not japanese_clean(full) or is_outro(full)
+            or _outro_tail(full) or shorten_loop(full)!=full or pure_loop(full)):continue
+        hits=[r for r in out if r[0]<b-.001 and r[1]>a+.001]
+        if not hits or any(x<a-.001 or y>b+.001 or not canonical(t)
+                           or canonical(t) not in key for x,y,t in hits):continue
+        if ''.join(canonical(r[2]) for r in hits)==key:continue
+        repaired=list(phrases([part],origin,max(lo,origin),finish,audio[first:last],'ja'))
+        if not repaired or ''.join(canonical(r[2]) for r in repaired)!=key:continue
+        if any(x<b-.001 and y>a+.001 for x,y,_ in known):
+            if index+1>=len(segments) or len(repaired)!=1:continue
+            pos=_confirmed_boundary(part,segments[index+1],known,origin,a,b,finish,audio,offset)
+            if pos is None:continue
+            known[pos]=[repaired[-1][1],known[pos][1],known[pos][2]]
+        out=[r for r in out if r not in hits]+repaired
+    return sorted(out,key=lambda r:r[0])
+
+def clean_japanese_retry(rows,segments,known,origin):
+    """Keep spoken answers, reject cut word ends and unvoiced decoder loops."""
+    if not rows:return rows
+    raw=[getattr(s,'text','') or ''.join(w.word for w in _lexical_words(s)) for s in segments]
+    sounds=list(filter(None,map(canonical,raw)))
+    if (not known and len(sounds)>=4 and len(set(sounds))==1
+        and sounds[0] in ('ん','ン','あ','ア','う','ウ','ぁ','ぅ')
+        and not any(re.search('[？?!！]',line) for line in raw)):
+        # One padded decode may emit an entire series of identical vowels,
+        # including zero-length tokens. Don't turn it into many replies.
+        return []
+    retained=[]
+    for a,b,text in rows:
+        key=canonical(text)
+        if key in JA_REPLIES or not key:
+            retained.append([a,b,text])
+            continue
+        for part in segments:
+            words=_lexical_words(part)
+            if not words or origin+words[-1].end<=a or origin+words[0].start>=b:continue
+            whole=canonical(''.join(w.word for w in words))
+            if not whole or key==whole:continue
+            # Japanese word alignment can split a single conjugated verb
+            # across tokens. Its final kana alone isn't another speaker.
+            if (b-a<=.65 and len(key)==1 and whole.endswith(key)
+                and origin+words[0].start<a-.01 and re.fullmatch('[るりれたてだでいくきけとつっしぞをが]',key)):
+                text=''
+                break
+            repeats=repetition_count(whole)
+            if repeats>=3 and whole.endswith(key):
+                length=len(whole)//repeats
+                if length>=2 and len(key)>length and len(key)%length:
+                    # Keep the complete repetitions after a clipped syllable.
+                    trim=len(key)%length
+                    if canonical(text[trim:])==key[trim:]:text=text[trim:]
+                    break
+        if text:retained.append([a,b,text])
+    return retained
 
 def retry_fragment(row,items,audio,offset):
     """Reject a re-aligned prefix or suffix from a covered neighbouring cue.
@@ -922,6 +1446,7 @@ JA_MARKER=re.compile(r'(?:[(\[【♪]\s*(?:音楽|拍手|笑|BGM)\s*[)\]】♪]|
 def japanese_break(left,right,gap):
     if left.endswith(('。','？','！','…','．','.','?','!','」','』')):return True
     if gap>=.60:return True
+    if gap<.30 and left.endswith('ません') and right.startswith(('でした','でし')):return False
     if gap<.30 and (right.startswith(('よ','ね','か','が','けど','ので','から','と','し、','のに','って','でしょう'))
                     or any(left.endswith(seq[:n]) and right.startswith(seq[n:])
                            for seq in JA_COMPOUND_PARTICLE_SEQUENCES for n in range(1,len(seq)))):
@@ -986,13 +1511,70 @@ def pure_loop(line):
     count=repetition_count(line)
     return count>=4 and (count>=7 or len(canonical(line))>count)
 
+def _decoder_loop(segment):
+    """Catch pathological generation before alignment splits it into cues.
+
+    Require both an unusually compressible segment and an impossible rate
+    of identical words. A deliberate chant, repeated answer or number on
+    its own is insufficient.
+    """
+    if getattr(segment,'compression_ratio',0)<3.5:return False
+    key=canonical(getattr(segment,'text',''))
+    duration=max(0.,getattr(segment,'end',0)-getattr(segment,'start',0))
+    return len(key)>max(32,18*duration) and not key.isdecimal() and bool(
+        re.search(r'(.{1,12}?)\1{7,}',key))
+
+def _japanese_segments(segments):
+    """Filter local decoder stalls without removing dialogue on either side."""
+    segments=list(segments)
+    if (len(segments)>=6 and all(getattr(part,'avg_logprob',0.)<-.45 for part in segments)
+            and len({getattr(part,'text','').strip() for part in segments})==1
+            and getattr(segments[0],'text','').strip() in ('ん','ン','あ','ア','う','ウ','ぁ','ぅ')
+            and all(hasattr(part,'start') and hasattr(part,'end') for part in segments)
+            and segments[-1].end-segments[0].start<.60*len(segments)):
+        return []
+    kept=[]
+    run=[]
+    def flush():
+        if not run:return
+        seconds=run[-1].end-run[0].start
+        if len(run)<4 or seconds>.36*len(run):kept.extend(run)
+        run.clear()
+    for part in segments:
+        if _decoder_loop(part):
+            flush()
+            continue
+        text=getattr(part,'text','').strip()
+        # A weak, single-frame echo of the preceding interjection is
+        # shorter than the detector's minimum possible reply. Do not
+        # merge or discard separately timed, fully supported answers.
+        words=getattr(part,'words',None)
+        if kept and words and len(words)==1 and canonical(text) in ('ん','ン','あ','ア','え','エ'):
+            w=words[0]
+            p=getattr(w,'probability',None)
+            if (p is not None and p<.12 and 0<w.end-w.start<=.04
+                and canonical(getattr(kept[-1],'text',''))==canonical(text)
+                and 0<=w.start-getattr(kept[-1],'end',-100.)<.9):
+                continue
+        if (text not in ('ん','ン','あ','ア','う','ウ','ぁ','ぅ')
+              or getattr(part,'avg_logprob',0.)>-.60
+              or not hasattr(part,'start') or not hasattr(part,'end')):
+            flush()
+            kept.append(part)
+            continue
+        if run and (run[-1].text.strip()!=text or part.start-run[-1].end>.12):flush()
+        run.append(part)
+    flush()
+    return kept
+
 def speech_evidence(segments,audio,origin):
     """Silero rechecks only uncertain recognitions, never every word.
 
     Word alignments exclude neighbouring padded speech. Removing a phantom
     here allows the regular gap pass to recover the actual dialogue.
     """
-    for seg in segments:
+    for seg in _japanese_segments(segments):
+        if uncertain_sound(seg) or collapsed_alignment(seg,origin,audio,origin):continue
         no_speech=getattr(seg,'no_speech_prob',None)
         logp=getattr(seg,'avg_logprob',None)
         if (no_speech is not None and logp is not None and no_speech>.58 and logp<-.82
@@ -1083,6 +1665,418 @@ def clean_rows(rows,lang,audio,offset,*,filtered=False):
     return kept
 
 
+# SenseVoiceSmall by Alibaba FunASR. Offline CPU cross-check for Japanese
+# only, using the optional, independently verified k2-fsa ONNX release.
+@lru_cache(maxsize=1)
+def _sense_filter():
+    import numpy as np
+    # 80 triangular Kaldi mel bands, 20 Hz to Nyquist (16 kHz input).
+    scale=np.linspace(np.log1p(20/700),np.log1p(8000/700),82)
+    hz=np.arange(256)*RATE/512
+    f=np.log1p(hz/700)[:,None]
+    return np.maximum(0.,1.-np.abs((f-scale[1:-1])/(scale[1]-scale[0]))).astype('f')
+
+def _sense_features(audio):
+    import numpy as np
+    # The exported graph expects seven stacked 25 ms frames every 60 ms.
+    frames=np.lib.stride_tricks.sliding_window_view(audio,400)[::160]*np.float32(32768.)
+    frames-=frames.mean(axis=1,keepdims=True)
+    x=frames.copy()
+    x[:,1:]-=.97*frames[:,:-1]
+    x[:,0]*=.03
+    x*=np.hamming(400).astype('f')
+    power=np.abs(np.fft.rfft(x,512,axis=1)[:,:-1])**2
+    band=power.astype('f')@_sense_filter()
+    bands=np.log(np.maximum(np.finfo('f').eps,band))
+    pad=np.pad(bands,((3,3),(0,0)),mode='edge')
+    stacked=np.lib.stride_tricks.sliding_window_view(pad,7,axis=0)[::6]
+    return stacked.transpose(0,2,1).reshape(-1,560)
+
+def _weak_kana(segments,origin,lo,hi):
+    """Candidate locations only. Never drop a turn just for low confidence."""
+    for seg in segments:
+        words=_lexical_words(seg)
+        if len(words)<6 or getattr(seg,'avg_logprob',0)>-.5:continue
+        key=canonical(seg.text)
+        if (not re.fullmatch(r'[ぁ-ん]{7,18}',key) or re.search(r'[!?！？「」]|ない|なかった|ません|です|ます|いや|だめ|あなた|わたし|おれ|ぼく',seg.text)):continue
+        a,b=origin+words[0].start,origin+words[-1].end
+        if not (lo<=a<b<=hi and .65<=b-a<=2.75):continue
+        p=[getattr(w,'probability',None) for w in words]
+        if None in p or min(p)>.08 or sum(p)>.43*len(p) or sum(v<.25 for v in p)<2:continue
+        yield round(a,3),round(b,3),key
+
+def _partial_clause(weak,segments,origin):
+    # A longer retry may disagree with a low-confidence string of kana.
+    # Keep only a complete clause head before the confidence collapses.
+    # Two additional acoustic checks must still confirm the exact words.
+    for seg in segments:
+        words=_lexical_words(seg)
+        if len(words)<5 or seg.avg_logprob<-.8 or seg.no_speech_prob>.35:continue
+        x,y=origin+words[0].start,origin+words[-1].end
+        match=[r for r in weak if abs(r[0]-x)<.2 and abs(r[1]-y)<.25]
+        if len(match)!=1:continue
+        probs=[getattr(w,'probability',None) for w in words]
+        if None in probs:continue
+        for j in range(3,min(8,len(words)-1)):
+            head=''.join(w.word for w in words[:j]).strip()
+            if not re.fullmatch(r'[一-龯]{1,2}[ぁ-ん]{1,5}(?:ないと|たら|なら|けど|から|ても|ので|のに)',head):continue
+            if re.search(r'[私僕俺君彼誰何嫌無不]|[一二三四五六七八九十]',head):continue
+            if min(probs[1:j])<.60 or max(probs[1:j])<.86:continue
+            if sum(probs[j:])>.38*(len(words)-j) or max(probs[j:])>.68:continue
+            if head.endswith('ないと') and re.match('いけ|なら|だめ|ダメ|困る',''.join(w.word for w in words[j:])):continue
+            end=origin+words[j-1].end
+            if .32<=end-x<=1.55 and y-end>=.38:
+                yield (*match[0],head,end)
+                break
+
+def _clause_peak(words,head,end):
+    key=''.join(w for _,w,_ in words)
+    if key.count(head)!=1 or key.split(head,1)[0] not in ('','あ','ねえ','ほら','もう','あの'):return
+    start=key.index(head)
+    # A token need not be a single kana. Count only complete token matches.
+    j=0
+    while j<len(words) and start>0:
+        start-=len(words[j][1])
+        j+=1
+    if start:return
+    k=j
+    while k<len(words) and len(''.join(w for _,w,_ in words[j:k]))<len(head):k+=1
+    group=words[j:k]
+    if len(group)<4 or ''.join(w for _,w,_ in group)!=head:return
+    scores=[p for _,_,p in group]
+    if (min(scores)<.32 or sum(scores)<.58*len(scores) or min(scores[:2])<.82
+            or abs(group[-1][0]-end)>.16 or any(not 0<t[0]-s[0]<=.24 for s,t in zip(group,group[1:]))):return
+    return group[0][0],group[-1][0]
+
+
+class SenseVoiceSmall:
+    def __init__(self,folder,threads):
+        import numpy as np
+        import onnxruntime as ort
+        ort.disable_telemetry_events()
+        options=ort.SessionOptions()
+        options.intra_op_num_threads=max(1,min(threads,2))
+        options.inter_op_num_threads=1
+        options.add_session_config_entry('session.intra_op.allow_spinning','0')
+        self.model=ort.InferenceSession(str(folder/'model.int8.onnx'),options,providers=['CPUExecutionProvider'])
+        info=self.model.get_modelmeta().custom_metadata_map
+        self.mean=np.fromstring(info['neg_mean'],sep=',',dtype=np.float32)
+        self.norm=np.fromstring(info['inv_stddev'],sep=',',dtype=np.float32)
+        if self.mean.size!=560 or self.norm.size!=560:raise ValueError('请检查日语增强模型')
+        self.tokens=['']*int(info['vocab_size'])
+        for line in (folder/'tokens.txt').read_text('utf-8').splitlines():
+            token,index=line.rsplit(' ',1)
+            self.tokens[int(index)]=token.replace('▁',' ')
+
+    def decode(self,audio):
+        import numpy as np
+        block=_sense_features(audio)
+        inputs=dict(x=((block+self.mean)*self.norm)[None,:,:],x_length=np.array([len(block)],np.int32),
+                    language=np.array([11],np.int32),text_norm=np.array([15],np.int32))
+        values=self.model.run(None,inputs)[0][0]
+        best=values.argmax(axis=-1)
+        # Retain CTC peaks and their original timestamps. A blank between
+        # two identical tokens distinguishes a repetition from a single peak.
+        indices=np.flatnonzero((best>0) & (best!=np.r_[-1,best[:-1]]))
+        matrix=values[indices]
+        conf=1./np.exp(matrix-matrix.max(axis=1)[:,None]).sum(axis=1)
+        tokens=[];tags=[]
+        for i,p in zip(indices,conf):
+            token=self.tokens[int(best[i])]
+            if i<4:
+                tags.append(token)
+            elif not (token.startswith('<|') and token.endswith('|>')):
+                tokens.append((round((int(i)-4)*.06,3),token,round(float(p),4)))
+        return tokens,tags
+
+    def recover(self,audio,offset,lo,hi,rows,check=lambda:None,clues=()):
+        a=max(0,round((lo-offset-2)*RATE))
+        b=min(len(audio),round((hi-offset+2)*RATE))
+        if b-a<400:return rows
+        tokens,tags=self.decode(audio[a:b])
+        if '<|ja|>' not in tags:return rows
+        # Music can contain speech. Require a separate positive Whisper
+        # result for those slots. Breath and sound effects cannot fill gaps.
+        if '<|Speech|>' not in tags and not (rows and '<|BGM|>' in tags):return rows
+        evidence=_ctc_spans(tokens,offset+a/RATE,lo,hi)
+        result=ctc_recover(rows,evidence,audio,offset)
+        if '<|Speech|>' not in tags:return result
+        if clues:
+            result=self._shared_clause(audio,offset,lo,hi,result,clues,check)
+        return self._recheck(audio,offset,result,rows,check)
+
+    def _shared_clause(self,audio,offset,lo,hi,rows,clues,check):
+        # Only replace a single unreliable reading, never concatenate
+        # different speaker turns. Ellipsis marks an unconfirmed ending.
+        if len(set(clues))!=1:return rows
+        x,y,key,head,end=clues[0]
+        i=next((i for i,(a,b,t) in enumerate(rows) if abs(a-x)<.02 and abs(b-y)<.02
+                and canonical(t)==key),None)
+        if i is None or voiced_seconds(x,end,audio,offset,.38)<.24:return rows
+        seen=set()
+        peaks=[]
+        for margin in (0.,1.2):
+            a=max(0,round((lo-offset-margin)*RATE))
+            b=min(len(audio),round((hi-offset+margin)*RATE))
+            if b-a<400 or (a,b) in seen:return rows
+            seen.add((a,b))
+            check()
+            values,tags=self.decode(audio[a:b])
+            if '<|Speech|>' not in tags or '<|ja|>' not in tags:return rows
+            words=[(round(offset+a/RATE+t,3),canonical(v),p) for t,v,p in values
+                   if x-.04<=offset+a/RATE+t<y and canonical(v)]
+            mark=_clause_peak(words,head,end)
+            if not mark:return rows
+            peaks.append(mark)
+        if any(abs(f-s)>.12 for f,s in zip(*peaks)):return rows
+        return rows[:i]+[[rows[i][0],rows[i][1],head+'…']]+rows[i+1:]
+
+    def _short_reading(self,audio,offset,start,stop,lead,trail,gain):
+        # Align the two edges to the 60 ms CTC grid independently of the
+        # longer decoder's word boundaries. Never feed text to this pass.
+        import math
+        a=max(0,round((math.floor((start-lead)/.06)*.06-offset)*RATE))
+        b=min(len(audio),round((math.ceil((stop+trail)/.06)*.06-offset)*RATE))
+        if b-a<400:return []
+        x=audio[a:b]
+        tokens,tags=self.decode(quiet_reply_copy(x) if gain else x)
+        if '<|Speech|>' not in tags or '<|ja|>' not in tags:return []
+        return [(round(offset+a/RATE+t,3),canonical(w),p) for t,w,p in tokens
+                if start-.03<=offset+a/RATE+t<stop and canonical(w)]
+
+    def _recheck(self,audio,offset,rows,primary,check):
+        """Bound the extra work to one acoustically supported event per slot.
+
+        Three readings must agree on the complete response and its timing.
+        They use different audio boundaries and gain, not independent models.
+        """
+        if not primary:return rows
+        for i,(a,b,text) in enumerate(rows):
+            key=canonical(text)
+            if ([a,b,text] not in primary and .45<=b-a<=1.8
+                and re.fullmatch(r'(?:もう少し|もっと|少し|ちょっと|もうちょっと|ちゃんと|ずっと)[こそど]',key)):
+                # Test a clipped deictic. Only a final long vowel is eligible,
+                # and every read must contain it inside the original timing.
+                scores=[]
+                for left,right,gain in ((.15,.70,True),(2.4,2.4,False),(3.,3.,True)):
+                    check()
+                    words=self._short_reading(audio,offset,a,b,left,right,gain)
+                    if (not words or ''.join(w for _,w,_ in words)!=key+'う' or words[-1][1]!='う'
+                            or min(p for _,_,p in words[:-1])<.60 or words[-1][2]<.42):return rows
+                    scores.append(words[-1])
+                if max(w[2] for w in scores)<.60 or max(w[0] for w in scores)-min(w[0] for w in scores)>.12:return rows
+                if voiced_seconds(a,b,audio,offset,.28)<.16:return rows
+                return rows[:i]+[[a,b,key+'う']]+rows[i+1:]
+            if not i or len(key)<4:continue
+            prev=rows[i-1]
+            left=prev[1]
+            repeated=(len(key)>=5 and text.endswith(('？','?')) and 1.<=b-a<=4.
+                and any(0<a-end<8 and key==canonical(line) for start,end,line in rows[:i]))
+            if repeated:
+                # A quick answer can be assigned to the start of the second
+                # question. Require its original onset plus the same lexical
+                # stem of the question after it on every pass.
+                if a-left<.24 or voiced_seconds(a,a+.46,audio,offset,.28)<.128:continue
+                bounds=(a,b)
+                views=((.18,.18,False),(.24,.60,True),(.12,.20,False))
+            else:
+                if not (.7<=a-left<=2.1 and len(canonical(prev[2]))>=4 and
+                        prev[1]-prev[0]>=.55 and b-a>=.55 and not prev[2].endswith(('、',','))):continue
+                if voiced_seconds(left,a,audio,offset,.28)<max(.32,(a-left)*.5):continue
+                bounds=(left,a)
+                views=((0.,0.,False),(.10,.05,False),(.22,.19,True))
+            results=[]
+            for lead,trail,gain in views:
+                check()
+                words=self._short_reading(audio,offset,*bounds,lead,trail,gain)
+                # A peak on the preceding turn's terminal particle can
+                # move one CTC hop into the gap. Require that exact ending
+                # and a new onset. No arbitrary leading tokens are trimmed.
+                if (not repeated and len(words)>2 and words[0][0]-left<=.06
+                    and words[0][1] in ('ぜ','よ','ね','ぞ','さ','わ')
+                    and canonical(prev[2]).endswith(words[0][1]) and words[1][0]-words[0][0]>.24):
+                    words=words[1:]
+                answer=_checked_answer(words,key if repeated else '')
+                if not answer:return rows
+                results.append(answer)
+            agreed=_agree_answer(results,repeated)
+            if not agreed:return rows
+            start,end,reply=agreed
+            if any(reply in canonical(t) for t in (prev[2],text)):return rows
+            if repeated:
+                if (not a-.03<=start<=a+.34 or not .30<=end-a<=.74 or b-end<.6
+                        or voiced_seconds(a,end,audio,offset,.28)<.128):return rows
+                replacement=[[a,end,reply],[end,b,text]]
+                return rows[:i]+replacement+rows[i+1:]
+            start=round(max(left,start-.20),3)
+            end=round(min(a,end+.22),3)
+            if not .36<=end-start<=1.15 or voiced_seconds(start,end,audio,offset,.45)<.16:return rows
+            return rows[:i]+[[start,end,reply]]+rows[i:]
+        return rows
+
+def _checked_answer(words,question):
+    if not words:return
+    if question:
+        j=next((k for k in range(1,min(5,len(words))) if ''.join(w for _,w,_ in words[k:]).startswith(question[:5])),None)
+        if j is None:return
+        anchor=words[j:j+5]
+        if (sum(p for _,_,p in anchor)<.82*len(anchor)
+                or not .05<=words[j][0]-words[j-1][0]<=.28):return
+        end=words[j][0]
+        words=words[:j]
+    else:end=words[-1][0]
+    answer=''.join(w for _,w,_ in words)
+    if answer not in ('はい','うん','ええ','いや','いえ','いいえ','ううん','そう'):return
+    if len(words)<2 or words[-1][0]-words[0][0]>.50 or min(p for _,_,p in words)<.50:return
+    return words[0][0],end,answer,sum(p for _,_,p in words)/len(words)
+
+def _agree_answer(readings,repeated):
+    if len(readings)!=3 or len({r[2] for r in readings})!=1:return
+    start,end,words,scores=zip(*readings)
+    if max(start)-min(start)>.12 or max(end)-min(end)>.12:return
+    if min(scores)<.57 or max(scores)<.70 or sum(scores)<(1.95 if repeated else 2.07):return
+    return sorted(start)[1],sorted(end)[1],words[0]
+
+
+def _ctc_spans(tokens,origin,lo,hi):
+    # A CTC peak locates a syllable, not the start or end of a whole word.
+    # Group before clipping so a cut cannot turn a partial word into a reply.
+    groups=[]
+    for start,token,prob in tokens:
+        at=round(origin+start,3)
+        word=token.strip()
+        if not word:continue
+        if not canonical(word):
+            if groups and at-groups[-1][-1][0]<=.36:
+                groups[-1][-1][1]+=word
+            continue
+        split=not groups
+        if groups:
+            prior=groups[-1]
+            value=''.join(w[1] for w in prior)
+            pause=round(at-prior[-1][0],3)
+            split=(pause>.42 or at-prior[0][0]>=5.4 or
+                   pause>=.30 and (prior[-1][2]<.68 or len(canonical(value))>=2 and not value.endswith(('っ','ッ','ー'))) or
+                   value.endswith(('？','！','。','?','!')) or
+                   pause>=.14 and value.endswith(('ます','でした','しよう','ません','でしょ','だろう','ですよね'))
+                       and word not in ('か','ね','よ','な','け','が','の','で','ん') or
+                   pause>=.09 and value in ('いや','うん','はい','いいえ','ううん') and word in ('ど','な','何','誰','そ','私','俺'))
+        if split:groups.append([])
+        groups[-1].append([at,word,prob])
+    rows=[]
+    for i,s in enumerate(groups):
+        if s[0][0]<lo or s[-1][0]>=hi:continue
+        a=max(lo,s[0][0]-.12)
+        b=min(hi,s[-1][0]+.25)
+        if i:a=max(a,(groups[i-1][-1][0]+s[0][0])/2)
+        if i+1<len(groups):b=min(b,(s[-1][0]+groups[i+1][0][0])/2)
+        raw=''.join(e[1] for e in s)
+        key=canonical(raw)
+        if len(key)<2 or b-a<.18 or is_outro(raw) or outro_kinds(raw):continue
+        if (japanese_clean(raw)!=raw or shorten_loop(raw)!=raw or repetition_count(raw)>=3 or
+            re.fullmatch(r'[あぁうぅえぇんっアァウゥエェンッー]+',key)):continue
+        score=sum(e[2] for e in s)/len(s)
+        if score<(.80 if len(key)<=2 else .69):continue
+        # Avoid promoting a half-heard, trailing mora into a complete
+        # standalone word. An uncertain particle after a clear stem is OK.
+        if score<.8 and s[-1][2]<.55 and s[-1][1] not in ('も','か','に','が','は','を','ね','よ'):continue
+        if any(p<.70 and re.search(r'私|僕|俺|君|彼|あんた|貴方|\d',t) for _,t,p in s):continue
+        # The margin is for readability. Keep the actual lexical peaks so
+        # trimming at a neighbouring subtitle cannot move words into a gap.
+        rows.append([round(a,3),round(b,3),raw,round(score,4),s[0][0],s[-1][0]])
+    return rows
+
+def _ctc_expansion(hits,key,p):
+    from difflib import SequenceMatcher
+    src=''.join(canonical(r[2]) for r in hits)
+    if not src or key in src:return False
+    # A swallowed vowel can turn a colloquial negative into agreement.
+    # Require an otherwise exact second reading of the entire utterance
+    # and do not fuse separate speakers or override a real question.
+    if (len(hits)==1 and p>=.85 and len(src)>=6 and not re.search('[！？!?。]',hits[0][2])
+            and re.search(r'(?:わけ|訳|はず|筈|じゃ|でき|出来|知ら|しら|いけ|なら)ね[ぇえー]だろ',key)):
+        # In this construction the trailing う in だろう is optional.
+        # Do not normalize a neighbouring verb or any other vowel.
+        short=re.sub(r'ね[ぇえー]だろう?',r'ねだろ',key,count=1)
+        if short==re.sub(r'ねだろう',r'ねだろ',src,count=1):return True
+    if len(key)<len(src)+2:return False
+    # Never sacrifice a standalone answer, a number, a name, a negation
+    # or a pronoun in exchange for a more fluent but different sentence.
+    if any(canonical(r[2]) in JA_REPLIES-{'ん','あ','え'} for r in hits):return False
+    if any(part not in key for part in re.findall(
+        r'ない|なかった|ません|無理|違う|嫌|いや|だめ|ダメ|[私僕俺君彼]|あなた|お前|\d+|[一二三四五六七八九十]+|[一-龯ァ-ヶ]{2,}',src)):return False
+    if len(hits)>1 and any(re.search(r'[。!?！？]',r[2]) and len(canonical(r[2]))>1 for r in hits[:-1]):return False
+    if any(mark not in src for mark in re.findall(
+            r'私|僕|俺|あなた|君|彼女?|お前|\d+|ない|なかった|ません|嫌|だめ|ダメ',key)):return False
+    if len(src)<=2 and re.fullmatch('[なぞよさねんわかだあえっ]+',src):
+        return p>=.86 and len(key)>=4
+    if p<.79 or len(src)<2:return False
+    if len(hits)==1:
+        if re.search(r'[。！？!?]',hits[0][2]):return False
+        # The alternative has to finish an incomplete phrase. A valid
+        # completed verb is not an invitation to add a subject or object.
+        return (key.startswith(src) and bool(re.search(
+            r'(?:[がをはとの]|まで|から|ので|れば|たり|たら|ながら|ように)$',src)))
+    if src in key:return True
+    return len(hits)>=2 and len(src)>=6 and p>=.84 and SequenceMatcher(None,src,key).ratio()>=.72
+
+def _earlier_conjunction(a,b,key,p,next_span,known,audio,offset):
+    """Correct a late start without changing even one transcribed word."""
+    if (p<.94 or not next_span or next_span[3]<.85 or audio is None
+            or key not in ('けど','だけど','けれど','でも','しかし','だから','そして','それで','ところが')):return
+    stem=canonical(next_span[2])
+    if len(stem)<3 or not 0<=next_span[0]-b<=1.:return
+    following=next((r for r in known if r[1]>a),None)
+    if not following:return
+    x,y,text=following
+    if not (0<=x-b<=.45 and .24<=x-a<=1.10 and x<=next_span[0]<y and y-a<=6.5):return
+    if not canonical(text).startswith(key+stem):return
+    if voice_change(audio,offset,a,b,x,y) or voiced_seconds(a,b,audio,offset,.28)<.064:return
+    return following
+
+def ctc_recover(primary,rows,audio,offset):
+    known=primary[:]
+    # Discard both sides of an unsupported split closing message before
+    # the first fragment could occupy a real gap.
+    verified={tuple(r) for r in filter_outros([r[:3] for r in rows],None,0,lambda a,b:False)}
+    for i,(a,b,alt,p,*peaks) in enumerate(rows):
+        if (a,b,alt) not in verified:continue
+        key=canonical(alt)
+        hits=[r for r in known if min(b,r[1])-max(a,r[0])>.38*min(b-a,r[1]-r[0])]
+        if hits:
+            if hits[-1][1]>b+.50 or hits[0][0]<a-.55 or not _ctc_expansion(hits,key,p):continue
+            if len(hits)>1 and any(v[0]-u[1]>.32 or
+                    (audio is not None and voice_change(audio,offset,u[0],u[1],v[0],v[1]))
+                    for u,v in zip(hits,hits[1:])):continue
+            if re.search('[?？]',hits[-1][2]) and not re.search('[？?！!。]$',alt) and len(canonical(hits[-1][2]))>1:
+                alt+='？'
+        else:
+            # A brief conjunction can end before the cue which already
+            # contains it. Require *two* independently matched peaks.
+            after=rows[i+1] if i+1<len(rows) and tuple(rows[i+1][:3]) in verified else None
+            matched=_earlier_conjunction(a,b,key,p,after,known,audio,offset)
+            if matched:
+                known[known.index(matched)]=[a,matched[1],matched[2]]
+                continue
+            if any(key in canonical(t) and start-b<.52 and a-end<.52 for start,end,t in known):continue
+            if any(canonical(t) in key and start-b<.28 and a-end<.28 for start,end,t in known if len(canonical(t))>=2):continue
+        rest=[r for r in known if r not in hits]
+        x=max([a]+[t for s,t,_ in rest if t>a and s<=a])
+        y=min([b]+[s for s,t,_ in rest if s<b and t>=b])
+        if y-x<.18 or any(s<y and t>x for s,t,_ in rest):continue
+        if peaks and not x<=peaks[0]<=peaks[-1]<y:continue
+        # Never borrow a neighbouring voice to confirm an insertion.
+        left=max([x-.16]+[end for _,end,_ in rest if end<=x])
+        right=min([y+.16]+[start for start,_,_ in rest if start>=y])
+        if voiced_seconds(left,right,audio,offset,.28)<(.064 if p>=.94 and primary else .16):continue
+        # A sign-off can be split over two peaks or cross a Whisper turn.
+        # Test the combined sequence without deleting existing evidence.
+        new=[x,y,alt]
+        candidate=merge_anime_retries(rest,[new])
+        if new in candidate:known=candidate
+    return known
+
+
 def audible_start(audio,offset,prev,a,b):
     # Correct a leading word which starts deep in a silent gap.
     if audio is None or a-prev<.24 or b-a<.28:return a
@@ -1110,14 +2104,90 @@ def _turn_end(spans,index,hi):
         end,text=y,part
     return min(hi,end)
 
+def _bound_japanese(groups):
+    """Repair a split within a single decoder segment, never between turns.
+
+    The first token following a VAD splice can be aligned to the tail of
+    the previous speech island. Only move a short, stranded prefix where
+    the following kana make a fixed compound. Don't display the whole cue
+    over a stretch of silence just to rescue its initial syllable.
+    """
+    compounds=('もしかしたら','もしかすると','ひょっとしたら','ひょっとすると',
+               'かもしれない','かもしれません','なければならない','なければいけない',
+               'どうして','どんな','どちら','どこ','どれ','どっち','どなた')
+    merged=[]
+    for a,b,text in groups:
+        if merged:
+            x,y,left=merged[-1]
+            if (0<=a-y<.30 and b-x<=6 and left.endswith('ません')
+                and re.fullmatch('でした(?:ね|よ|よね)?[。…！!]*',text.strip())):
+                merged[-1]=[x,b,left+text]
+                continue
+            prefix=left.strip()
+            # A final-particle rule can separate an interrogative after
+            # its first kana. Only repair a contiguous question within
+            # the same decoder segment, with its own punctuation.
+            if (0<=a-y<=.025 and y-x<=.44 and b-x<1.2 and prefix in ('な','なん')
+                and re.fullmatch('(?:なに|なぜ|なんで|なんの|なんだ)[？?]+',prefix+text.strip())):
+                merged[-1]=[x,b,left+text]
+                continue
+            if (0<=a-y<=.34 and y-x<=.12 and b-x<=6
+                and re.fullmatch(r'[あえぁぇアエ][、,]',prefix)
+                and re.match('はい|いや|そう|あの|すみません|うん',text)):
+                merged[-1]=[x,b,left+text]
+                continue
+            if (0<len(prefix)<=2 and y-x<=.55 and 0<=a-y<=3.2
+                and any(len(prefix)<len(word) and (prefix+text.lstrip()).startswith(word)
+                        for word in compounds)):
+                merged[-1]=[x if a-y<.60 and b-x<=6 else a,b,left+text]
+                continue
+        merged.append([a,b,text])
+    return merged
+
+def _unclipped_signoff(spans,lo,hi):
+    """Check for a stock sign-off before a time cut can hide its ending.
+
+    Whole formulas still go through audio confirmation. A detached part of
+    a formula cannot be confirmed in this window and must not be translated.
+    """
+    if len(spans)<2:return spans
+    def broken(parts):
+        return (any(b-a<.01 and canonical(w) for a,b,w in parts)
+                or any(v[0]-u[1]>.22 for u,v in zip(parts,parts[1:])))
+    if spans[0][0]>=lo and spans[-1][1]<=hi and not broken(spans):return spans
+    def formula(parts):
+        if any(not lo<=(a+b)/2<hi and canonical(w) for a,b,w in parts):return []
+        if not broken(parts):return parts
+        # Group the formula before the display-duration filter drops an
+        # unaligned word. Use only real timed words for the confirmation
+        # interval. Never credit a silent ending as additional speech.
+        timed=[(x,y) for x,y,w in parts if y-x>=.01 and canonical(w)]
+        if not timed or timed[-1][1]-timed[0][0]>6:return []
+        return [(timed[0][0],timed[-1][1],''.join(w for _,_,w in parts))]
+    text=''.join(w for _,_,w in spans)
+    if is_outro(text):return formula(spans)
+    suffix=_outro_tail(text)
+    if not suffix:return spans
+    head=canonical(suffix[0])
+    prefix=''
+    for i,(_,_,word) in enumerate(spans):
+        prefix+=canonical(word)
+        if prefix==head and i+1<len(spans):
+            tail=spans[i+1:]
+            if is_outro(''.join(w for _,_,w in tail)):
+                return spans[:i+1]+formula(tail)
+    return spans
+
 def phrases(segments, offset, lo, hi, audio=None,lang=None):
     # Only one interval owns a word heard in both chunks.
     previous = lo
     for s in segments:
-        words = s.words or []
-        spans = [(offset+w.start, offset+w.end, w.word) for w in words]
-        if not spans:
+        spans = [(offset+w.start, offset+w.end, w.word) for w in _lexical_words(s)]
+        if not spans and getattr(s,'words',None):
+            spans = [(offset+s.words[0].start,offset+s.words[-1].end,s.text)]
+        elif not spans:
             spans = [(offset+s.start,offset+s.end,s.text)]
+        if lang=='ja':spans=_unclipped_signoff(spans,lo,hi)
         groups = []
         for index,(a,b,word) in enumerate(spans):
             if not lo <= (a+b)/2 < hi:
@@ -1140,6 +2210,7 @@ def phrases(segments, offset, lo, hi, audio=None,lang=None):
             else:
                 groups[-1][1] = b
                 groups[-1][2] += word
+        if lang=='ja' and len(groups)>1:groups=_bound_japanese(groups)
         for a,b,text in groups:
             a,b = max(previous,a), min(hi,b)
             if b-a >= .01 and text.strip():
@@ -1170,7 +2241,7 @@ def speech_workers(fast,compact,cores,remaining,gpu=False,free=0,mode='turbo'):
     # features or replicate a large model independently in Python.
     if not fast or compact or remaining<2:return 1
     if gpu:
-        required=(4096 if mode in ('turbo','anime') else 2304)*1024**2
+        required=(4096 if mode in ('turbo','anime','duo') else 2304)*1024**2
         return 2 if cores>=4 and free>=required else 1
     return 2 if cores>=8 else 1
 
@@ -1188,13 +2259,60 @@ def load_speech(folder,mode,threads,device='cpu',compute='int8',workers=1):
     # CTranslate2 uses intra_threads per worker. Divide the pool capacity
     # across simultaneous requests. Affinity tracks the live playback budget.
     def create(width):
-        return WhisperModel(str(folder/mode),device=device,compute_type=compute,
+        return WhisperModel(str(folder/('turbo' if mode=='duo' else mode)),device=device,compute_type=compute,
                             cpu_threads=max(1,threads//width),num_workers=width,
                             local_files_only=True)
     if workers>1:
         try:return create(workers)
         except (RuntimeError,OSError,MemoryError):pass
     return create(1)
+
+def post_pause_dialogue(audio,offset,lo,hi):
+    """Keep natural spacing when dialogue resumes after a long quiet lead.
+
+    Splicing the voiced fragments removes lightly spoken conjunctions and
+    short answers between them. Limit this alternative to a single short
+    scene anchored by multiple independent intervals of detected speech.
+    """
+    if hi-lo<5:return
+    from faster_whisper.vad import VadOptions,get_speech_timestamps
+    a=round((lo-offset)*RATE)
+    b=round((hi-offset)*RATE)
+    options=VadOptions(threshold=.38,min_speech_duration_ms=105,
+                       max_speech_duration_s=28.,min_silence_duration_ms=520,speech_pad_ms=0)
+    regions=[(v['start'],v['end']) for v in get_speech_timestamps(audio,options)
+             if v['start']<b and v['end']>a]
+    if len(regions)<2 or regions[0][0]-a<2.*RATE:return
+    if sum(min(b,y)-max(a,x) for x,y in regions)<2.*RATE:return
+    # Ignore padding from the preceding scene. The middle retains its
+    # original clock. The regular gap pass can still see the entire audio.
+    left=regions[0][0]-round(.48*RATE)
+    right=min(len(audio),b+round(.65*RATE),regions[-1][1]+round(.72*RATE))
+    if .5*RATE<=right-left<=20*RATE:return left,right
+
+
+def decode_speech(model,audio,**options):
+    """Use one encoder pass per already-bounded Japanese gap window.
+
+    Sequential Whisper can re-encode a mostly silent tail once for every
+    uncertain word alignment. The batched interface aligns all words in
+    this one short window in a single pass. It shares the loaded weights
+    and has its own alignment state for each concurrent worker. Keep the
+    regular decoder for language detection. A VAD-bounded post-pause
+    scene also needs just one pass, including the short silences inside.
+    """
+    if (options.get('language')=='ja' and not options.get('vad_filter',True)
+        and options.get('word_timestamps') and (options.get('hallucination_silence_threshold') or options.get('batch_size')==1)
+        and 0<len(audio)<=20*RATE):
+        from faster_whisper import BatchedInferencePipeline,WhisperModel
+        # GPU assistance uses an IPC proxy. The receiving process invokes
+        # this function again with the real model, using the same settings.
+        if isinstance(model,WhisperModel):
+            if options.pop('hallucination_silence_threshold',None):
+                options.update(batch_size=1,without_timestamps=False,
+                               max_new_tokens=max(36,16+len(audio)//1000))
+            return BatchedInferencePipeline(model).transcribe(audio,**options)
+    return model.transcribe(audio,**options)
 
 def cuda_runtime(folder):
     import ctypes
@@ -1232,7 +2350,7 @@ def dual_ready(base,mode,free=None):
     try:
         # Q4 model, ASR weights, KV/scratch buffers and compositor headroom.
         if free is None:free=vram_available(gpu_directory(base))
-        return free >= (8704 if mode in ('turbo','anime') else 7680)*1024**2
+        return free >= (8704 if mode in ('turbo','anime','duo') else 7680)*1024**2
     except (OSError,AttributeError):return False
 
 def should_use_cuda(base,device):
@@ -1269,13 +2387,55 @@ def valid_bounds(n,limits,total):
 def speech_record(path,total=None):
     try:
         data=json.loads(path.read_text('utf-8'))
-        if not isinstance(data,list) or len(data)!=6 or data[5]!=RECALL:return None
-        rows,before,after,lang,limits,_=data
+        if not isinstance(data,list) or len(data) not in (6,7) or data[5]!=RECALL:return None
+        rows,before,after,lang,limits,_=data[:6]
         if not isinstance(before,str) or not isinstance(after,str):return None
         if not valid_slot(rows,limits,lang,3):return None
         if total and not valid_bounds(int(path.stem),limits,total):return None
+        # Optional overlap times are only evidence for a translation. An
+        # invalid hint cannot turn into a cue or invalidate good speech.
+        if len(data)==7:
+            marks=data[6]
+            end=min(total or limits[1]+SPAN,limits[1]+SPAN)
+            if (lang!='ja' or not isinstance(marks,list) or not 2<=len(marks)<=5
+                or len(marks)!=len(after.splitlines())
+                or not valid_slot(marks,[limits[1],end],lang,2)):return data[:6]
         return data
     except (OSError,ValueError,OverflowError):return None
+
+def implicit_question(src,text):
+    """Find one optional person in an unquoted question, never a possessive."""
+    if (RAW in text or not re.search(r'[？?]',src) or _JA_PERSON.search(canonical(src))
+            or re.search(r'自分|こちら|そちら|さん|先生|ちゃん|くん|[「」『』“”"：:]',src+text)
+            or len(re.findall('[我你妳您她他]',text))!=1):
+        return None
+    m=re.search(r'(?:^|[。？！!?，,])(?:(?:不|没|沒|没有|沒有)[让讓]([我你])'
+                r'(?=(?:去|走|来|來|进|進|看|听|聽|说|說|吃|喝|用|试|試|问|問))'
+                r'|([我你])(?=(?:可以|能不能|可不可以|要不要|想不想)))'
+                r'[一-鿿]{1,12}[?？]',text)
+    if m:return m.start(1 if m[1] else 2)
+
+def settle_question(src,draft,second):
+    # Compare only a single, complete question. A separate sentence in
+    # the same cue can vary in wording, but it must not be rewritten.
+    if not isinstance(second,str) or RAW in second or re.search(r'[「」『』“”"：:]',second):return draft
+    i=implicit_question(src,draft)
+    if i is None:return draft
+    def question(text):
+        if len(re.findall('[?？]',text))!=1:return None
+        end=re.search('[?？]',text).end()
+        start=1+max(text.rfind(mark,0,end) for mark in '。!！')
+        prefix=text[:start]
+        # A preceding assertion or a new turn can change the speaker.
+        # Only short affirmative interjections can vary in wording.
+        if re.fullmatch(r'(?:嗯+|好[的啊呀]?|是[的呢啊呀]?|[对對][的啊呀]?)[。!！]',prefix):
+            prefix=True
+        return prefix,text[start:end]
+    other='你' if draft[i]=='我' else '我'
+    alternative=question(draft[:i]+other+draft[i+1:])
+    if alternative and alternative==question(second):
+        return draft[:i]+draft[i+1:]
+    return draft
 
 def chinese_display(src,text,lang,target,terms='',previous=''):
     """Conservative final terminology check shared by the overlay and export.
@@ -1362,6 +2522,70 @@ def nearby_turns(rows,edge,step):
         edge=a if prior else b
         if len(result)==5:break
     return result[::-1] if prior else result
+
+def split_word_timing(rows,edge,overlap,trailing):
+    """Record times only for a possible cut through a two-kanji word."""
+    if not rows or not overlap:return []
+    start,end,left=rows[-1]
+    pieces=overlap.splitlines()
+    if (not 2<=len(pieces)<=5 or len(left)!=1 or end-start>.5 or abs(end-edge)>.002
+        or not re.fullmatch('[一-鿿]{2}',left+pieces[0])):return []
+    use=trailing[:len(pieces)]
+    if [row[2] for row in use]!=pieces:return []
+    return [[x,y] for x,y,_ in use]
+
+def echoed_action(rows,edge,overlap,times,following):
+    """Use a repeated invitation to read a word split at a slot edge.
+
+    Require a contiguous pair of timed characters. The next spoken turn
+    must agree in both timing and text with the overlap. Old records do
+    not carry this evidence, so keep their original reading.
+    """
+    if len(rows)<2 or not following or not overlap:return rows
+    pieces=overlap.splitlines()
+    if (not 2<=len(pieces)<=5 or not valid_slot(times,[edge,edge+SPAN],'ja',2)
+        or len(times)!=len(pieces)):return rows
+    a,b,left=rows[-1]
+    x,y=times[0]
+    if (len(left)!=1 or round(b-a,3)>.5 or abs(b-edge)>.002 or round(x-b,3)>.20
+        or round(y-x,3)>.56 or round(y-a,3)>.9 or y>times[1][0]):return rows
+    pair=left+pieces[0]
+    if not re.fullmatch('[一-鿿]{2}',pair) or left==pieces[0]:return rows
+    start,end,spoken=following[0][:3]
+    if not (.65<=round(start-edge,3)<=4 and end>start and start>y):return rows
+    # Individual words in the overlap may have been grouped into one
+    # cue in the next slot. Compare the full aligned turn, not a prefix.
+    k=1
+    while k<len(times) and times[k][0]<end-.04:k+=1
+    if k<=1 or round(abs(times[k-1][1]-end),3)>.40:return rows
+    anchor=canonical(''.join(pieces[1:k]))
+    if len(anchor)<2 or canonical(spoken)!=anchor:return rows
+    if round(abs(times[1][0]-start),3)>.40:
+        # A short interjection at a VAD splice can be timestamped on
+        # the preceding voice. It must still match the other transcript
+        # in full, with a separately aligned, longer clause after it.
+        if (k<3 or times[1][1]>start or len(canonical(pieces[1]))>2
+            or not pieces[1].endswith(('、',',','，'))
+            or round(abs(times[2][0]-start),3)>.40
+            or len(canonical(''.join(pieces[2:k])))<4):return rows
+    invite=r'(?<![一-鿿])'+pair+r'(?:を)?(?:しよう|しよっか|しましょう|しませんか)(?:か|よ|ね)?[。？！!?…]*$'
+    for _,stop,line in reversed(rows[-4:-1]):
+        if not 0<=round(a-stop,3)<=3.2:break
+        if re.search(invite,line):return rows[:-1]+[[a,b,pair]]
+    return rows
+
+def overlap_context(before,after,items,lo,hi,lang):
+    """Apply the same dialogue break to fresh overlap and committed turns.
+
+    An overlap only retains text on disk. Use its real word times now,
+    measured from the final cues after retries, not a nominal slot edge.
+    """
+    if lang=='ja':
+        before=nearby_turns(before,items[0][0] if items else lo,-1)
+        after=nearby_turns(after,items[-1][1] if items else hi,1)
+    sep='\n' if lang=='ja' else ' '
+    def text(rows):return shorten_loop(sep.join(r[2] for r in rows))
+    return text(before),text(after)
 
 class ReviewQueue:
     """Review only committed slots. Every batch is checkpointed with its own rows."""
@@ -1790,10 +3014,13 @@ class SpeechPump:
 
 def play(video,track,status,source,base,mode,target='zh',performance='fast',device='auto',mt='hy',
          style='natural',review='on',policy='flow'):
-    if mode not in ('asr','turbo','anime'):raise ValueError('请选择支持的识别模型')
+    if mode not in ('asr','turbo','anime','duo'):raise ValueError('请选择支持的识别模型')
     if mt not in ('hy','sakura'):raise ValueError('请选择支持的翻译模型')
     if style not in ('natural','faithful') or review not in ('on','off','semantic','prefer') or policy not in ('flow','quality'):
         raise ValueError('请检查译文风格和审校选项')
+    if mode=='duo':
+        if source not in ('ja','auto'):raise ValueError('日语增强仅支持日语识别')
+        source='ja'
     if mode=='anime':
         if source not in ('ja','auto'):raise ValueError('Anime Whisper 仅支持日语识别')
         source='ja'
@@ -1812,14 +3039,17 @@ def play(video,track,status,source,base,mode,target='zh',performance='fast',devi
     glossary=base/'terms.txt'
     terms=glossary.read_text('utf-8-sig')[:400] if glossary.exists() else ''
     speech_tag=f'{video}|{stat.st_size}|{stat.st_mtime_ns}|{track}|{source}|{mode}'
+    if mode=='anime':speech_tag+='|'+ANIME_REVISION
+    elif source in ('ja','auto'):speech_tag+='|'+JP_TIMING_REVISION
     source_key=hashlib.sha256(speech_tag.encode()).hexdigest()[:16]
     # A plausible but incomplete transcript can hide a missing reply. Bind
     # translated slots and SRT names to the recognizer generation too. Older
     # SRT exports (including manual edits) stay untouched.
     revision='hy3-2212' if source in ('ja','auto') and target in ('zh','zh-Hant') else 'hy3-229'
-    if mt=='sakura':revision='sakura-2212'
+    if mt=='sakura':revision='sakura-238'
     if target=='original':revision=RECALL
     chinese=target in ('zh','zh-Hant')
+    joint_reading=mt=='sakura' and chinese and style=='natural'
     if review in ('semantic','prefer') and source not in ('ja','auto'):
         review='on'
     if chinese:
@@ -1915,6 +3145,12 @@ def play(video,track,status,source,base,mode,target='zh',performance='fast',devi
         # A suffix can already be playable while its prefix awaits backfill.
         # Keep it in memory only, never in a finished SRT or slot on disk.
         tails={}
+        # In-memory only. A first draft must never wait for another decode.
+        # Keep just the batch offset for rare, unresolved boundary questions.
+        late_questions={}
+        # A jump can interrupt the rest of a slot just after the initial
+        # pair became visible. Reuse it only for an identical backfill.
+        interrupted_pair=None
         initial_epoch=state[3]
         focus_epoch=None
         @lru_cache(maxsize=8192)
@@ -1957,12 +3193,17 @@ def play(video,track,status,source,base,mode,target='zh',performance='fast',devi
         pump=None
         decoder=threading.Lock()
         gate=SpeechGate(perf)
+        # Share one CPU session between both Whisper workers, including
+        # the IPC GPU assistant. The GPU model continues to be Turbo only.
+        sense_lock=threading.Lock()
+        sense=None
         compute=None
 
 
         def prepare_models():
             nonlocal asr,translator,loaded,parallel,cuda_libraries,gpu_translation,compute
-            publish('加载 Anime Whisper 和 Silero VAD v6' if mode=='anime' else '加载 Whisper 和 Silero VAD v6')
+            publish('加载 Turbo 和 SenseVoiceSmall' if mode=='duo' else
+                    '加载 Anime Whisper 和 Silero VAD v6' if mode=='anime' else '加载 Whisper 和 Silero VAD v6')
             if translator is not None:
                 if getattr(translator,'performance',None) is perf and translator.cuda is None:
                     gpu_translation=None
@@ -2041,7 +3282,7 @@ def play(video,track,status,source,base,mode,target='zh',performance='fast',devi
                         and info.language_probability<.55 and previous!=info.language)
             def pass_once(language):
                 def run(model):
-                    segments,info=model.transcribe(audio,language=language,**opts)
+                    segments,info=decode_speech(model,audio,language=language,**opts)
                     if language is None and retry_language(info):return [],info
                     return list(segments) if info.duration_after_vad else [],info
                 if helper is not None:
@@ -2085,7 +3326,7 @@ def play(video,track,status,source,base,mode,target='zh',performance='fast',devi
                 except (ValueError,IndexError,TypeError,OSError):pass
             data=speech_record(job,total)
             if data is not None:
-                return *data[:4],tuple(data[4])
+                return data
             started=pump.local.state if pump is not None else state
             # The container owns a single seek cursor. Release it as soon as
             # the short PCM window is private. Native ASR is outside the lock.
@@ -2120,9 +3361,13 @@ def play(video,track,status,source,base,mode,target='zh',performance='fast',devi
                 for (_,_,end),(_,start,_) in zip(spans,spans[1:]):
                     if end>seek:break
                     if start>end:split=min(seek,round((end+start)/2,3))
+            # Per call, not per worker. A seek preview must never supply
+            # the time evidence for the prefix or a different slot.
+            marks=[]
             def window(samples,origin,left,right):
                 check_seek(slot,started)
-                return recognize_window(samples,origin,left,right,previous,slot,started,spans)
+                return recognize_window(samples,origin,left,right,previous,slot,started,spans,
+                                        marks if right==hi else None)
             if split is None:
                 result=window(audio,offset,lo,hi)
             else:
@@ -2131,10 +3376,13 @@ def play(video,track,status,source,base,mode,target='zh',performance='fast',devi
                 pump.offer(slot,started[3],suffix)
                 prefix=window(audio[:cut],offset,lo,split)
                 result=(prefix[0]+suffix[0],prefix[1],suffix[2],suffix[3] or prefix[3],(lo,hi))
-            atomic(job,json.dumps([*result,RECALL],ensure_ascii=False))
-            return result
+            record=[*result,RECALL]
+            if marks:record.append(marks)
+            atomic(job,json.dumps(record,ensure_ascii=False))
+            return record
 
-        def recognize_window(audio,offset,lo,hi,previous,slot,started,spans):
+        def recognize_window(audio,offset,lo,hi,previous,slot,started,spans,marks):
+            nonlocal sense
             audio=level_dialogue(audio)
             items=[];before=after='';lang=None
             # VAD can confirm speech, but not the words. Double-check only
@@ -2156,53 +3404,100 @@ def play(video,track,status,source,base,mode,target='zh',performance='fast',devi
                 lang='ja'
                 opts=dict(beam_size=4,vad_filter=False,temperature=0,condition_on_previous_text=False)
                 if spans is None:spans=anime_windows(audio,offset,lo,hi)
+                attempted=[];confidence={}
                 for clip,a,b in spans:
                     if not lo<=a<hi:continue
                     check_seek(slot,started)
                     segments,_=infer(clip,opts,None,lang)
                     text=''.join(s.text for s in segments).strip()
+                    noise=(segments and all(uncertain_sound(s) for s in segments)) or anime_mimic(text,segments,b-a)
+                    attempted.append((a,b,noise or not japanese_clean(text)))
+                    if noise:continue
                     if (text and all(getattr(s,'no_speech_prob',0)>.58 and getattr(s,'avg_logprob',0)<-.82 for s in segments)
                             and len(canonical(text))>=5 and b-a>=.34
                             and voiced_seconds(a,b,audio,offset,SILERO_RETRY['threshold'])<.096):
                         continue
-                    if text:items.append([a,b,text])
+                    if (text and re.fullmatch(r'[くぐふはうんクグフハウン][っッ][…⋯.。!！]*',text)
+                        and unreliable_anime(segments)):
+                        continue
+                    if text:
+                        if len(segments)==1:confidence[a,b,text]=getattr(segments[0],'avg_logprob',None)
+                        items.append([a,b,text])
                 items=filter_outros(items,audio,offset,confirm_outro)
                 items=[r for r in items if japanese_clean(r[2])]
                 # Run on the same local model with no prior-text prompt.
                 # Never replace a confirmed cue or promote a new sign-off.
                 recovered=[]
                 for clip,a,b in anime_retries(audio,offset,lo,hi,items):
+                    if covered_anime_sound(a,b,attempted,denoised=True):continue
                     check_seek(slot,started)
                     segments,_=infer(clip,opts,None,lang)
                     text=''.join(s.text for s in segments).strip()
                     if (not text or not segments or is_outro(text) or _outro_tail(text)
                             or pure_loop(text) or shorten_loop(text)!=text
-                            or unreliable_anime(segments)):
+                            or unreliable_anime(segments) or anime_mimic(text,segments,b-a)):
                         continue
                     if japanese_clean(text):recovered.append([a,b,text])
                 items=merge_anime_retries(items,recovered)
+                replies=[]
+                holes=[]
+                for clip,a,b in anime_quiet_replies(audio,offset,lo,hi,items):
+                    holes.append((a,b))
+                    if covered_anime_sound(a,b,attempted,denoised=False):continue
+                    check_seek(slot,started)
+                    segments,_=infer(clip,opts,None,lang)
+                    if not segments or unreliable_anime(segments):continue
+                    text=''.join(s.text for s in segments).strip()
+                    if (not japanese_clean(text) or is_outro(text) or _outro_tail(text)
+                        or pure_loop(text) or shorten_loop(text)!=text or anime_mimic(text,segments,b-a)):continue
+                    replies.append([a,b,text])
+                items=merge_anime_retries(items,replies)
+                def read_phrase(clip):
+                    check_seek(slot,started)
+                    return infer(clip,opts,None,lang)[0]
+                items=anime_bound_reply(audio,offset,lo,hi,items,holes,read_phrase)
+                items=anime_clipped_words(audio,offset,items,read_phrase)
+                items=anime_link(audio,offset,items,confidence,read_phrase)
+                items=anime_echo(audio,offset,items,confidence,read_phrase)
                 items=clean_rows(items,lang,audio,offset,filtered=True)
                 return items,before,after,lang if items else None,(lo,hi)
             retry_spans=[]
+            weak=[];clues=[]
+            leading=[];trailing=[]
             if len(audio) and abs(audio).max()>.0005:
                 # Keep context in the translator. Whisper can echo a prior
                 # prompt during pauses, especially over music and breath.
                 opts=dict(beam_size=4,word_timestamps=True,vad_filter=True,temperature=0,
                           vad_parameters=SILERO_MAIN.copy(),
                           repetition_penalty=1.05,condition_on_previous_text=False)
-                segments,info=infer(audio,opts,previous)
+                span=post_pause_dialogue(audio,offset,lo,hi) if source=='ja' and mode in ('turbo','duo') else None
+                clip,origin=audio,offset
+                if span:
+                    left,right=span
+                    clip,origin=audio[left:right],offset+left/RATE
+                    normal=opts.copy()
+                    opts.pop('vad_parameters')
+                    opts.update(vad_filter=False,batch_size=1,without_timestamps=False)
+                    check_seek(slot,started)
+                segments,info=infer(clip,opts,previous)
+                if span and any(_decoder_loop(s) for s in segments):
+                    # Revert to the regular VAD segmentation for this slot.
+                    check_seek(slot,started)
+                    clip,origin=audio,offset
+                    segments,info=infer(audio,normal,previous)
                 if info.duration_after_vad:
                     lang=info.language
                     if lang=='ja':
-                        segments=list(speech_evidence(segments,audio,offset))
-                    for row in phrases(segments,offset,lo,hi,audio,lang):
+                        segments=list(speech_evidence(segments,clip,origin))
+                        if mode=='duo':weak=list(_weak_kana(segments,origin,lo,hi))
+                    for row in phrases(segments,origin,lo,hi,clip,lang):
                         if shorten_loop(row[2])!=row[2]:retry_spans.append(row)
                         else:items.append(row)
                     def context(left,right):
-                        nearby=list(phrases(segments,offset,left,right,audio,lang))
-                        return shorten_loop(' '.join(x[2] for x in clean_rows(nearby,lang,audio,offset)))
-                    before=context(offset,lo)
-                    after=context(hi,total)
+                        nearby=list(phrases(segments,origin,left,right,clip,lang))
+                        return clean_rows(nearby,lang,audio,offset)
+                    leading=context(offset,lo)
+                    trailing=context(hi,total)
             # Reject unsupported stock lines before finding gaps, so a
             # hallucination cannot occupy a real reply's time interval.
             items=filter_outros(items,audio,offset,confirm_outro)
@@ -2211,10 +3506,13 @@ def play(video,track,status,source,base,mode,target='zh',performance='fast',devi
             # the replies have been restored in chronological order.
             if lang=='ja':items=[r for r in items if japanese_clean(r[2])]
             gaps=speech_gaps(audio,offset,lo,hi,items)
+            if mode in ('turbo','duo') and lang=='ja' and items:
+                gaps=japanese_gaps(audio,offset,lo,hi,items,gaps)
             opts=dict(beam_size=4,word_timestamps=True,vad_filter=False,temperature=0,
                       condition_on_previous_text=False,hallucination_silence_threshold=1.0,
                       repetition_penalty=1.10,no_repeat_ngram_size=5)
-            for window in retry_windows(gaps):
+            recheck=dialogue_windows if (lang or previous or source)=='ja' else retry_windows
+            for window in recheck(gaps):
                 left,right=window[0][0],window[-1][1]
                 # Keep original timing and neighbouring audio intact. Quiet
                 # replies still get the same gain as a single-gap retry.
@@ -2223,7 +3521,13 @@ def play(video,track,status,source,base,mode,target='zh',performance='fast',devi
                     clip[a-left:b-left]=lift_quiet_audio(audio[a:b])
                 check_seek(slot,started)
                 segments,info=infer(clip,opts,None,lang or previous)
+                original_parts=segments
+                if (lang or info.language)=='ja':segments=_japanese_segments(segments)
+                if weak:clues.extend(_partial_clause(weak,segments,offset+left/RATE))
                 extra=list(retry_rows(segments,window,audio,offset,lo,hi,lang or info.language))
+                if (lang or info.language)=='ja':
+                    extra=intact_replies(extra,segments,window,items,audio,offset,lo,hi)
+                    extra=clean_japanese_retry(extra,original_parts,items,offset+left/RATE)
                 extra=filter_outros(extra,audio,offset,confirm_outro)
                 extra=[r for r in extra if not retry_fragment(r,items,audio,offset)]
                 if extra:
@@ -2235,13 +3539,27 @@ def play(video,track,status,source,base,mode,target='zh',performance='fast',devi
                     items.extend(filter_outros([[a,b,text]],audio,offset,confirm_outro))
             items.sort(key=lambda row:row[0])
             items=clean_rows(items,lang,audio,offset,filtered=True)
+            if mode=='duo' and (items or gaps):
+                with sense_lock:
+                    check_seek(slot,started)
+                    if sense is None:
+                        sense=SenseVoiceSmall(base/'models'/'sense',asr_threads)
+                    check_seek(slot,started)
+                    items=sense.recover(audio,offset,lo,hi,items,lambda:check_seek(slot,started),clues)
+                    if items:lang='ja'
+                    check_seek(slot,started)
+            before,after=overlap_context(leading,trailing,items,lo,hi,lang)
+            if lang=='ja' and marks is not None and after:
+                marks.extend(split_word_timing(items,hi,after,trailing))
             return items,before,after,lang,(lo,hi)
         def recognize(slot,history,previous):
             data=speech_record(speech/f'{slot}.asr',total)
             if data is not None:return recognize_inner(slot,history,previous)
             with perf.stage('speech',total-slot*SPAN if slot==count-1 else SPAN):
                 return recognize_inner(slot,history,previous)
+        review_cancel=None
         def cancelled():
+            if review_cancel is not None:return review_cancel()
             return position(clock,state)[3]!=state[3]
 
         translation_checked=False
@@ -2256,6 +3574,7 @@ def play(video,track,status,source,base,mode,target='zh',performance='fast',devi
                 translator.cuda=gpu_translation
             translator.performance=perf
             translator.style=style
+            if mt=='sakura':translator.action_check=review!='off'
             if needed and compact and loaded is not None and not parked:
                 import gc
                 asr.model.unload_model()
@@ -2312,14 +3631,45 @@ def play(video,track,status,source,base,mode,target='zh',performance='fast',devi
                     return '\n'.join(lines)
             return '\n'.join((lines+overlap.splitlines())[:5])
 
+        def revisit_questions(engine,rows,previous,following,offset,interrupt):
+            """Read only the disputed ending with a newly available next turn."""
+            nonlocal review_cancel
+            candidates=[i for i in range(max(offset,len(rows)-2),len(rows))
+                        if following[0][0]-rows[i][1]<=4 and implicit_question(*rows[i][2:]) is not None]
+            if not candidates:return {}
+            offset=candidates[0]
+            group=rows[offset:]
+            future='\n'.join(r[2] for r in following)
+            prior=nearby_turns(previous+rows[:offset],group[0][0],-1)
+            review_cancel=interrupt
+            try:
+                trial=engine.translate([r[2] for r in group],'ja',prior,'',future,terms,None,target)
+            except Jumped:raise
+            except Exception:
+                # Optional context must never prevent the normal review.
+                return {}
+            finally:review_cancel=None
+            if not isinstance(trial,list) or len(trial)!=len(group):return {}
+            disputed={}
+            for i in candidates:
+                row=rows[i]
+                revised=settle_question(row[2],row[3],trial[i-offset])
+                if revised!=row[3]:
+                    disputed[i]=row[3]
+                    row[3]=revised
+            return disputed
+
         def review_batch(n,index,end):
             part=cache[n]
             def adjacent(step):
                 return japanese_neighbor(n,part['limits'],step)
             rows,previous,following=proofs.batch(cache,n,index,adjacent if part['lang']=='ja' else None)
             expected=len(rows)
+            review_time=state[0]
             def interrupt():
+                nonlocal review_time
                 latest,paused,goal=playback(clock,state)
+                review_time=latest[0]
                 if latest[3]!=state[3]:return True
                 if (proofs.policy=='flow' and len(cache)<count and end<total and
                         (end-latest[0]<goal or (not paused and end-latest[0]<=30))):
@@ -2335,6 +3685,7 @@ def play(video,track,status,source,base,mode,target='zh',performance='fast',devi
             outcome='fallback'
             values=[]
             independent=0
+            disputed={}
             try:
                 if not any(RAW in row[3] for row in rows):
                     engine=translator_for(True)
@@ -2342,6 +3693,10 @@ def play(video,track,status,source,base,mode,target='zh',performance='fast',devi
                     if method is None:outcome='unsupported'
                     else:
                         with perf.review_stage():
+                            start=late_questions.get(n)
+                            if start is not None and following and start//proofs.size==index:
+                                disputed=revisit_questions(engine,rows,previous,following,start%proofs.size,interrupt)
+                                if interrupt():return
                             values,outcome=method(rows,part['lang'],previous,following,terms,target,interrupt)
                         stats=getattr(engine,'semantic_stats',None) if semantic else None
                         if isinstance(stats,dict):
@@ -2366,7 +3721,11 @@ def play(video,track,status,source,base,mode,target='zh',performance='fast',devi
                 outcome='fallback'
             finally:proofs.seconds+=time.monotonic()-started
             if interrupt():return
+            if outcome=='reviewed' and disputed:
+                for i,draft in disputed.items():
+                    if rows[i][0]<=review_time<rows[i][1]:values[i]=draft
             proofs.finish(part,n,index,outcome,values)
+            if n in late_questions and late_questions[n]//proofs.size==index:del late_questions[n]
             if independent:
                 part['semantic_lines']=part.get('semantic_lines',0)+independent
                 proofs.semantic_lines+=independent
@@ -2414,7 +3773,22 @@ def play(video,track,status,source,base,mode,target='zh',performance='fast',devi
                 if rows:
                     # Rendering an alternate review must not overwrite an
                     # existing transcript, which may have been edited.
-                    if target=='original' or not original.exists():atomic(original,srt(rows,2))
+                    if target=='original' or not original.exists():
+                        # The translated timeline can group a suspended
+                        # topic with its verb. Keep the original export on
+                        # the recognizer's untouched time intervals.
+                        originals=rows
+                        if joint_reading:
+                            originals=[]
+                            for n,part in sorted(cache.items()):
+                                src=speech_record(speech/f'{n}.asr',total)
+                                if not src or list(src[4])!=list(part['limits']):
+                                    # A joined phrase in a translated slot cannot
+                                    # stand in for missing original timestamps.
+                                    originals=None
+                                    break
+                                originals.extend(src[0])
+                        if originals is not None:atomic(original,srt(originals,2))
                     if target!='original':atomic(dest,srt(rows,3))
                     if proofs.enabled:
                         try:
@@ -2440,8 +3814,13 @@ def play(video,track,status,source,base,mode,target='zh',performance='fast',devi
             elif proofs.pending:
                 selected=proofs.choose(state,paused,current,count,ahead,ready,total,complete,goal)
                 if selected is not None:
-                    review_batch(*selected)
-                    continue
+                    n,batch,_=selected
+                    # Let the ordinary next draft run first if it will supply
+                    # missing context. Never force a decode or stall a seek.
+                    if not (n in late_questions and late_questions[n]//proofs.size==batch
+                            and slot==n+1 and slot not in known):
+                        review_batch(*selected)
+                        continue
             if slot is None and tails:
                 slot=next((n for n in schedule(state[0],count,state[1],ahead) if n in tails),None)
             if slot is None:
@@ -2474,6 +3853,8 @@ def play(video,track,status,source,base,mode,target='zh',performance='fast',devi
             history=cache.get(slot-1,{}).get('rows',[])[-8:]
             previous=cache.get(slot-1,{}).get('lang')
             rows=[]
+            late_start=None
+            pair_context=None
             if has_record:
                 data=cached_speech
             elif pump is not None:
@@ -2492,6 +3873,11 @@ def play(video,track,status,source,base,mode,target='zh',performance='fast',devi
                 known.add(slot)
                 perf.asr_done=len(known)
             items,before,after,lang,(lo,hi)=data[:5]
+            if joint_reading and lang=='ja':
+                if len(data)==7:
+                    neighbor=japanese_neighbor(slot,(lo,hi),1,'')
+                    items=echoed_action(items,hi,after,data[6],neighbor)
+                items=sakura_clauses(items)
             # A cold model can spend several seconds in ASR. Prefer the
             # current line, not the clock position before that call. If
             # playback crossed a slot its transcript is already on disk.
@@ -2525,7 +3911,11 @@ def play(video,track,status,source,base,mode,target='zh',performance='fast',devi
                     pivot=next((i for i,x in enumerate(items) if x[1]>now),len(items)) if active else 0
                     urgent=pivot>0 or preview or (focus_epoch!=initial_epoch and active)
                     end=min(len(items),pivot+(1 if urgent else 2)) if active else len(items)
+                    resume=(interrupted_pair is not None and not (active or preview or tail)
+                            and interrupted_pair[:4]==(slot,lo,hi,items))
+                    if resume:end=2
                     def draft(left,right):
+                        nonlocal late_start,pair_context
                         if left==right:return []
                         upcoming=items[right:]+later
                         if lang!='ja' or not chinese:
@@ -2537,11 +3927,29 @@ def play(video,track,status,source,base,mode,target='zh',performance='fast',devi
                         past=[[*r,''] for r in items[max(0,pivot-5):pivot]]+rows
                         if len(past)<5 and not preview:
                             past=japanese_neighbor(slot,(lo,hi),-1,before)+past
+                        missing_neighbor=not upcoming and slot+1<count and slot+1 not in known
                         if len(upcoming)<5:
                             upcoming+=japanese_neighbor(slot,(lo,hi),1,after)
                         past=[r[:] for r in nearby_turns(past,items[left][0],-1)]
                         future=nearby_turns(upcoming,items[right-1][1],1)
-                        return translate(items[left:right],past,'','\n'.join(r[2] for r in future))
+                        context='\n'.join(r[2] for r in future)
+                        if joint_reading and left==0 and right==2 and right<len(items):
+                            pair_context=(tuple(tuple(r) for r in past),context)
+                            if resume and interrupted_pair[4]==pair_context:return interrupted_pair[5]
+                        result=translate(items[left:right],past,'',context)
+                        # Only revisit an uninterrupted, unreviewed group
+                        # missing its right neighbour. Keep the first draft
+                        # visible and limit extra work to a single short batch.
+                        if (missing_neighbor and joint_reading and review=='on' and policy=='flow' and not terms.strip()
+                                and not (pivot or preview or tail or future or after or urgent)
+                                and right==len(items) and hi-items[-1][1]<=4):
+                            # A long initial group can span several review
+                            # batches. Only the final one owns this boundary.
+                            edge=max(left,right-2,((right-1)//proofs.size)*proofs.size)
+                            if any(hi-r[1]<=4 and implicit_question(*r[2:]) is not None
+                                   for r in result[edge-left:]):
+                                late_start=edge
+                        return result
                     rows=draft(pivot,end)
                     start=lo if not pivot else max(lo,items[pivot-1][1])
                     if end<len(items):
@@ -2555,6 +3963,9 @@ def play(video,track,status,source,base,mode,target='zh',performance='fast',devi
                         publish('已优先处理跳转位置，继续向后预译')
                         continue
                 except Jumped:
+                    if (pair_context is not None and slot in partial and not (urgent or tail)
+                            and len(rows)==2 and not any(RAW in r[3] for r in rows)):
+                        interrupted_pair=(slot,lo,hi,items,pair_context,rows)
                     partial.clear()
                     continue
             partial.clear()
@@ -2566,10 +3977,25 @@ def play(video,track,status,source,base,mode,target='zh',performance='fast',devi
                 rows.extend(tail['rows'])
                 del tails[slot]
             part={'limits':[lo,hi],'rows':rows,'lang':lang}
+            if interrupted_pair is not None and interrupted_pair[0]==slot:interrupted_pair=None
+            if late_start is not None:late_questions[slot]=late_start
             proofs.register(slot,part)
             persist(slot,part)
             cache[slot]=part
             publish(f'已完成 {len(cache)} / {count} 段')
+
+def _assist_segment(s):
+    # Send word confidence as well as timing. Discarding it would disable
+    # the two-pass boundary check only on GPU-assisted slots.
+    words=[]
+    for w in getattr(s,'words',None) or ():
+        word=dict(start=float(w.start),end=float(w.end),word=getattr(w,'word',None))
+        confidence=getattr(w,'probability',None)
+        if confidence is not None and 0<=float(confidence)<=1:word['probability']=float(confidence)
+        words.append(word)
+    return dict(start=float(s.start),end=float(s.end),text=str(s.text),words=words,
+                no_speech_prob=float(s.no_speech_prob),avg_logprob=float(s.avg_logprob),
+                compression_ratio=float(s.compression_ratio))
 
 def assist_main(base:Path,mode:str):
     """One CUDA recognizer per helper. Reserve stdout for the pipe protocol."""
@@ -2581,20 +4007,13 @@ def assist_main(base:Path,mode:str):
         sink.write(line.encode('ascii')+b'\n')
         sink.flush()
 
-    def segment(s):
-        return dict(start=float(s.start),end=float(s.end),text=str(s.text),
-                    words=[dict(start=float(w.start),end=float(w.end),word=str(w.word))
-                           for w in (getattr(s,'words',None) or ())],
-                    no_speech_prob=float(s.no_speech_prob),avg_logprob=float(s.avg_logprob),
-                    compression_ratio=float(s.compression_ratio))
-
     try:
         with open(os.devnull,'w') as quiet,redirect_stdout(quiet),ExitStack() as resources:
             import numpy as np
             folder=gpu_directory(base)
             libraries,compute=cuda_runtime(folder)
             resources.callback(libraries.close)
-            if vram_available(folder)<(1664 if mode in ('turbo','anime') else 1024)*1024**2:
+            if vram_available(folder)<(1664 if mode in ('turbo','anime','duo') else 1024)*1024**2:
                 send({'error':'vram'})
                 return
             model=load_speech(base/'models',mode,2,'cuda',compute)
@@ -2617,9 +4036,9 @@ def assist_main(base:Path,mode:str):
                 if vram_available(folder)<512*1024**2:
                     send({'error':'vram'})
                     return
-                parts,info=model.transcribe(np.frombuffer(payload,dtype='<f4'),**kwargs)
+                parts,info=decode_speech(model,np.frombuffer(payload,dtype='<f4'),**kwargs)
                 duration=float(info.duration_after_vad)
-                send(dict(segments=[segment(s) for s in parts] if duration else [],
+                send(dict(segments=[_assist_segment(s) for s in parts] if duration else [],
                           info=dict(duration_after_vad=duration,language=info.language,
                                     language_probability=float(getattr(info,'language_probability',0) or 0))))
     except BrokenPipeError:

@@ -200,7 +200,11 @@ class AnimePipeline(unittest.TestCase):
         self.assertEqual(state['rows'],[[1,2,'译待って']])
         self.assertNotEqual(Path(state['file']),older)
         self.assertEqual(older.read_bytes(),original)
-        self.assertEqual(live.speech_record(job)[5],live.RECALL)
+        # The anime recognizer has a new source namespace. The stale
+        # transcript must be ignored, even if its former SRT was edited.
+        self.assertIsNone(live.speech_record(job))
+        current=subs/'.cache'/('speech-'+key(tag+'|'+live.ANIME_REVISION))/'0.asr'
+        self.assertEqual(live.speech_record(current)[5],live.RECALL)
         self.assertEqual(self.play()['rows'],[[1,2,'待って']])
         self.model.transcribe.assert_called_once()
 

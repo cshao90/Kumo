@@ -47,7 +47,7 @@ class Recovery(unittest.TestCase):
             with wave.open(str(f),'wb') as w:
                 w.setparams((1,2,16000,0,'NONE','NONE'));w.writeframes(b'\x01\x10'*48000)
             st=f.stat()
-            tag=f'{f.resolve()}|{st.st_size}|{st.st_mtime_ns}|0|auto|turbo'
+            tag=f'{f.resolve()}|{st.st_size}|{st.st_mtime_ns}|0|auto|turbo|{live.JP_TIMING_REVISION}'
             part=p/'Subtitles'/'.cache'/('speech-'+hashlib.sha256(tag.encode()).hexdigest()[:16])/'0.asr'
             part.parent.mkdir(parents=True)
             part.write_text('[[[0.0,2.2,"unterminated')

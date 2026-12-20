@@ -94,6 +94,245 @@ class ReviewPlayback(unittest.TestCase):
                 return result
         return ['复审'+r[2] for r in rows], 'reviewed'
 
+    def test_sakura_joint_reading_keeps_source_cues_and_edited_export(self):
+        raw=[[.1,.8,'もしかしたら…'],[1.,1.8,'荷物は…'],[2.,3.5,'届いていないかもしれない。']]
+        self.model.transcribe.side_effect=lambda *a,**kw:(
+            [Obj(start=x,end=y,words=[],text=t) for x,y,t in raw],
+            Obj(language='ja',duration_after_vad=3.4))
+        self.engine.translate.side_effect=lambda lines,*a:['第'+str(i+1)+'行' for i in range(len(lines))]
+        self.position(.25)
+        def render(style):
+            live.play(self.movie,0,self.status,'ja',self.root,'turbo','zh','fast','cpu',
+                      'sakura',style,'off','flow')
+            self.assertTrue(self.states[-1]['done'])
+            return self.states[-1]['rows']
+        self.assertEqual(render('natural'),[[.1,3.5,'第1行']])
+        self.assertEqual(self.engine.translate.call_args.args[0],[''.join(x[2] for x in raw)])
+        self.assertFalse(self.engine.action_check)
+        subs=self.root/'Subtitles'
+        exported=next(subs.glob('*.original.srt'))
+        self.assertEqual(live.saved_rows(exported),raw)
+        job=next((subs/'.cache').glob('speech-*/0.asr'))
+        self.assertEqual(live.speech_record(job)[0],raw)
+        exported.write_text(live.srt([[.1,2.,'手工校正']],2),'utf-8')
+        before=exported.read_bytes()
+        self.assertEqual([r[:2] for r in render('faithful')],[r[:2] for r in raw])
+        self.assertEqual(exported.read_bytes(),before)
+        self.assertEqual(self.model.transcribe.call_count,1)
+
+    def test_joint_reading_cannot_replace_missing_original(self):
+        raw=[[.1,.8,'もしかしたら…'],[1.,1.8,'荷物は…'],[2.,3.5,'届いていないかもしれない。']]
+        self.model.transcribe.side_effect=lambda *a,**kw:(
+            [Obj(start=x,end=y,words=[],text=t) for x,y,t in raw],
+            Obj(language='ja',duration_after_vad=3.4))
+        self.position(.25)
+        def render():
+            live.play(self.movie,0,self.status,'ja',self.root,'turbo','zh','fast','cpu',
+                      'sakura','natural','off','flow')
+            self.assertTrue(self.states[-1]['done'])
+        render()
+        subs=self.root/'Subtitles'
+        jp=next(subs.glob('*.original.srt'))
+        zh=next(subs.glob('*.zh.srt'))
+        self.assertEqual(live.saved_rows(jp),raw)
+        original=zh.read_bytes()
+        jp.unlink()
+        zh.unlink()
+        next((subs/'.cache').glob('speech-*/0.asr')).unlink()
+        render()
+        self.assertEqual(zh.read_bytes(),original)
+        self.assertFalse(jp.exists())
+        self.assertEqual(self.model.transcribe.call_count,1)
+
+    def test_time_hints_from_cache_require_finite_ordered_pairs(self):
+        job=self.root/'0.asr'
+        data=[[[17.73,18,'出']],'','発\nわあ','ja',[0,18],live.RECALL]
+        def read(extra):
+            job.write_text(json.dumps(data+extra),'utf-8')
+            return live.speech_record(job,36)
+        self.assertEqual(read([]),data)
+        pairs=[[18,18.3],[20.1,20.4]]
+        self.assertEqual(read([pairs]),data+[pairs])
+        for bad in (None,[],{},pairs[:1],[[18,float('nan')],pairs[1]],
+                    [[True,18.3],pairs[1]],[[18,18.2],[20,38]]):
+            self.assertEqual(read([bad]),data)
+
+    def test_only_timed_overlap_can_complete_a_repeated_action(self):
+        self.count=2
+        self.position(0,paused=True)
+        stat=self.movie.stat()
+        tag=f'{self.movie.resolve()}|{stat.st_size}|{stat.st_mtime_ns}|0|ja|turbo|{live.JP_TIMING_REVISION}'
+        sub=self.root/'Subtitles'
+        cache=sub/'.cache'/('speech-'+hashlib.sha256(tag.encode()).hexdigest()[:16])
+        cache.mkdir(parents=True)
+        first=[[13,15,'そろそろ出発しましょう。'],[15.5,16,'はい'],[17.72,18,'出']]
+        second=[[20,21,'おい、早く！']]
+        hint='発\nおい、\n早く'
+        spans=live.split_word_timing(first,18,hint,
+                [[18,18.2,'発'],[20.1,20.4,'おい、'],[20.4,20.9,'早く']])
+        def record(slot,data):
+            (cache/(str(slot)+'.asr')).write_text(json.dumps(data),'utf-8')
+        record(0,[first,'',hint,'ja',[0,18],live.RECALL,spans])
+        record(1,[second,'','','ja',[18,36],live.RECALL])
+        def render():
+            self.engine.translate.reset_mock()
+            live.play(self.movie,0,self.status,'ja',self.root,'turbo','zh','fast','cpu',
+                      'sakura','natural','off','flow')
+            self.assertTrue(self.states[-1]['done'])
+            self.assertEqual(live.saved_rows(next(sub.glob('*.original.srt'))),first+second)
+            self.model.transcribe.assert_not_called()
+            return [x for call in self.engine.translate.call_args_list for x in call.args[0]]
+        self.assertEqual(render(),[first[0][2],first[1][2],'出発',second[0][2]])
+        for path in sub.glob('*.zh.srt'):path.unlink()
+        for path in (sub/'.cache').glob('*/*.json'):path.unlink()
+        record(0,[first,'',hint,'ja',[0,18],live.RECALL])
+        self.assertEqual(render(),[r[2] for r in first+second])
+
+    def run_late_question(self,gap=.25,review='on',policy='flow',move=''):
+        self.count=2
+        self.position(0,paused=True)
+        self.enterContext(patch.object(live,'allocation',return_value=(2,2,False)))
+        question='入れないの？'
+        reply='受付は閉まったよ。'
+        seen=[]
+        def infer(audio,**kw):
+            if not seen:
+                row=Obj(start=16,end=17.75,words=[],text=question)
+            else:
+                self.assertTrue(any(r[2]=='不让我进去吗？' for z in self.states for r in z['rows']))
+                row=Obj(start=gap,end=gap+1.25,words=[],text=reply)
+            seen.append(row)
+            start=[Obj(start=12,end=13,words=[],text=question)] if len(seen)==1 and move=='early' else []
+            if len(seen)==1 and move=='many':
+                start=[Obj(start=.25+2*i,end=.75+2*i,words=[],text='番号'+str(i)) for i in range(8)]
+            return start+[row],Obj(language='ja',duration_after_vad=2)
+        def draft(lines,lang,prior,before,after,*args):
+            if lines==[reply]:return ['接待处关门了。']
+            if move=='many' and lines[0]!=question:
+                return ['不让我进去吗？' if text==question else text for text in lines]
+            self.assertEqual(lines,[question]*(2 if move=='early' and not after else 1))
+            if after:
+                self.assertEqual(after,reply)
+                if move=='timeout':raise TimeoutError()
+                if move=='jump':
+                    if self.engine.translate.call_count==3:self.position(19,1,paused=True)
+                    else:return ['不让我进去吗？']
+                if move=='active':self.position(17,0,paused=False)
+                return ['不让你进去吗？']*len(lines)
+            return ['不让我进去吗？']*len(lines)
+        self.model.transcribe.side_effect=infer
+        self.engine.translate.side_effect=draft
+        self.hook=lambda rows,interrupt:([r[3] for r in rows],'reviewed')
+        live.play(self.movie,0,self.status,'ja',self.root,'turbo','zh','fast','cpu',
+                  'sakura','natural',review,policy)
+        out=self.states[-1]
+        self.assertTrue(out['done'])
+        self.assertEqual(out['rows'],live.saved_rows(Path(out['file'])))
+        self.assertEqual(len(seen),2)
+        self.assertEqual(out['review_done'],out['review_total'])
+        return out
+
+    def test_late_question_never_blocks_draft_and_resolves_only_disputed_role(self):
+        out=self.run_late_question()
+        self.assertEqual(out['rows'][0],[16,17.75,'不让进去吗？'])
+        self.assertEqual(self.engine.translate.call_count,3)
+        self.assertEqual(out['review_fallback'],0)
+        self.assertIn('改动 1 句',out['review_note'])
+
+    def test_late_question_ignores_silent_boundary(self):
+        out=self.run_late_question(gap=5.)
+        self.assertEqual(out['rows'][0][2],'不让我进去吗？')
+        self.assertEqual(self.engine.translate.call_count,2)
+
+    def test_late_question_ignores_disabled_review(self):
+        out=self.run_late_question(review='off')
+        self.assertEqual(out['rows'][0][2],'不让我进去吗？')
+        self.assertEqual(self.engine.translate.call_count,2)
+        self.engine.proofread.assert_not_called()
+
+    def test_late_question_never_delays_quality_playback(self):
+        out=self.run_late_question(policy='quality')
+        self.assertEqual(out['rows'][0][2],'不让我进去吗？')
+        self.assertEqual(self.engine.translate.call_count,2)
+
+    def test_late_question_drops_obsolete_second_reading_on_seek(self):
+        out=self.run_late_question(move='jump')
+        self.assertEqual(out['rows'][0][2],'不让我进去吗？')
+        self.assertEqual(self.engine.translate.call_count,4)
+        self.assertEqual(out['review_fallback'],0)
+
+    def test_late_question_does_not_rewrite_currently_displayed_caption(self):
+        out=self.run_late_question(move='active')
+        self.assertEqual(out['rows'][0][2],'不让我进去吗？')
+        self.assertEqual(self.engine.translate.call_count,3)
+
+    def test_late_question_failure_still_runs_targeted_review(self):
+        out=self.run_late_question(move='timeout')
+        self.assertEqual(self.engine.proofread.call_count,2)
+        self.assertEqual(out['review_fallback'],0)
+        self.assertEqual(out['rows'][0][2],'不让我进去吗？')
+
+    def test_late_context_cannot_rewrite_an_earlier_question(self):
+        out=self.run_late_question(move='early')
+        self.assertEqual([r[2] for r in out['rows'][:2]],['不让我进去吗？','不让进去吗？'])
+
+    def test_last_question_can_be_reviewed_when_draft_crosses_review_batches(self):
+        out=self.run_late_question(move='many')
+        self.assertEqual(out['rows'][8][2],'不让进去吗？')
+        self.assertEqual(out['review_total'],3)
+        self.assertEqual(out['review_fallback'],0)
+        self.assertEqual(self.engine.translate.call_args.args[0],['入れないの？'])
+
+    def test_late_read_yields_when_buffer_drops_and_restores_initial_cancel(self):
+        self.count=5
+        self.position(0,paused=True)
+        self.enterContext(patch.object(live,'allocation',return_value=(2,2,False)))
+        self.enterContext(patch.object(live,'japanese_gaps',return_value=[]))
+        def speech(audio,**kw):
+            n=round(float(audio[0])*32)-2
+            row=(16,17.75,'入れないの？') if not n else (.25,1.5,'番号'+str(n))
+            return [Obj(start=row[0],end=row[1],words=[],text=row[2])],Obj(language='ja',duration_after_vad=2)
+        track=[]
+        def draft(lines,lang,prior,before,after,*args):
+            cancel=self.mt.call_args.args[2]
+            if after and not track:
+                self.position(7)
+                track.append(('yield',cancel()))
+                if track[-1][1]:raise live.Jumped()
+            if lines==['番号2']:track.append(('continue',cancel()))
+            return ['不让我进去吗？' if not lines[0].startswith('番号') else lines[0]]
+        self.model.transcribe.side_effect=speech
+        self.engine.translate.side_effect=draft
+        live.play(self.movie,0,self.status,'ja',self.root,'turbo','zh','balanced','cpu',
+                  'sakura','natural','on','flow')
+        self.assertEqual(track,[('yield',True),('continue',False)])
+        self.assertTrue(self.states[-1]['done'])
+
+    def test_question_respects_identified_speaker_and_changed_predicate(self):
+        check=live.settle_question
+        self.assertEqual(check('使っていい？','我可以用嗎？','你可以用嗎？'),'可以用嗎？')
+        self.assertEqual(check('使っていい？','好。我可以用吗？稍等。','嗯。你可以用吗？等等。'),
+                         '好。可以用吗？稍等。')
+        self.assertEqual(check('使っていい？','好。我可以用吗？稍等。','嗯。你可以用吗？让我试试。'),
+                         '好。可以用吗？稍等。')
+        for src,initial,other in (
+            ('使っていい？','我可以用嗎？','你可以拿嗎？'),
+            ('僕も使っていい？','我可以用吗？','你可以用吗？'),
+            ('「行ける？」','我可以去吗？','你可以去吗？'),
+            ('どうする？','你可以陪我吗？','我可以陪你吗？'),
+            ('使っていい？','不行？我可以用吗？','不行？你可以用吗？'),
+            ('使っていい？','明天，我可以用吗？','今天，你可以用吗？'),
+            ('使っていい？','换班了。我可以用吗？','锁门了。你可以用吗？'),
+            ('使っていい？','换班了。我可以用吗？','你可以用吗？'),
+            ('使っていい？','我可以用吗？','嗯。你可以用吗？'),
+            ('使っていい？','不行。我可以用吗？','可以。你可以用吗？'),
+            ('使っていい？','我可以用吗？','你可以用吗？我也能？'),
+            ('使っていい？','我可以用吗？','“你可以用吗？”'),
+            ('仕事は？','我的工作呢？','你的工作呢？'),
+            ('もう寝るの','我可以睡吗？','你可以睡吗？'),
+            ('触っていい？','我可以摸吗？','我可以摸吗？')):
+            self.assertEqual(check(src,initial,other),initial)
+
     def test_backseek_does_not_hide_ready_suffix_or_bridge_a_gap(self):
         self.count=2
         self.lines=14
@@ -115,6 +354,51 @@ class ReviewPlayback(unittest.TestCase):
         state=self.play(t=8.4,source='ja',review='off')
         self.assertEqual(positions,['jump','visible'])
         self.assertEqual(len(state['rows']),28)
+
+    def test_seek_resumes_first_pair_without_regrouping_or_replaying_stale_text(self):
+        self.count=2
+        self.lines=5
+        self.position(0)
+        self.enterContext(patch.object(live,'allocation',return_value=(2,2,False)))
+        requests=[]
+        def move(lines,*args):
+            requests.append(lines[:])
+            if len(requests)==2:
+                self.assertEqual(len(self.states[-1]['rows']),2)
+                self.position(19.4,1,paused=True)
+                return ['obsolete']*len(lines)
+            return self.translate(lines,*args)
+        self.engine.translate.side_effect=move
+        live.play(self.movie,0,self.status,'ja',self.root,'turbo','zh','fast','cpu',
+                  'sakura','natural','off','flow')
+        self.assertEqual(requests[:3],[['0.0','0.1'],['0.2','0.3','0.4'],['1.1']])
+        self.assertEqual([r for r in requests if r[0].startswith('0.')],
+                         [['0.0','0.1'],['0.2','0.3','0.4'],['0.2','0.3','0.4']])
+        self.assertTrue(self.states[-1]['done'])
+        self.assertEqual(len(self.states[-1]['rows']),10)
+        self.assertNotIn('obsolete',str(self.states))
+
+    def test_backfill_refreshes_pair_if_preceding_context_has_appeared(self):
+        self.count=2
+        self.lines=5
+        self.position(18,paused=True)
+        def speech(audio,language,**kw):
+            lines,info=self.infer(audio,language)
+            for i,r in enumerate(lines):
+                r.start+=3.25*i
+                r.end+=3.25*i
+            return lines,info
+        calls=[]
+        def move(lines,lang,prior,*args):
+            if lines[0]=='1.0':calls.append((len(lines),bool(prior)))
+            if lines[0]=='1.2' and len(calls)==1:self.position(0,1,paused=True)
+            return [('after' if prior else 'before')+s for s in lines]
+        self.model.transcribe.side_effect=speech
+        self.engine.translate.side_effect=move
+        live.play(self.movie,0,self.status,'ja',self.root,'turbo','zh','balanced','cpu',
+                  'sakura','natural','off','flow')
+        self.assertEqual(calls,[(2,False),(2,True)])
+        self.assertEqual(self.states[-1]['rows'][5][2],'after1.0')
 
     def test_first_draft_follows_clock_when_cold_start_passes_two_lines(self):
         self.lines=6
@@ -250,6 +534,35 @@ class ReviewPlayback(unittest.TestCase):
         self.assertEqual(calls[1].args[4].splitlines(),['1.0','1.1','1.2','1.3','1.4'])
         self.assertEqual(self.model.transcribe.call_count,2)
 
+    def test_streaming_overlap_uses_speech_gap_even_when_slot_cut_is_close(self):
+        self.count=2
+        self.enterContext(patch.object(live,'allocation',return_value=(2,2,False)))
+        def decode(audio,language,**kw):
+            turns=([(15.5,16.5,'左'),(21,22,'右')] if self.model.transcribe.call_count==1
+                    else [(3.,4.,'右')])
+            return [Obj(start=a,end=b,text=t,words=[]) for a,b,t in turns],Obj(language='ja',duration_after_vad=2)
+        self.model.transcribe.side_effect=decode
+        state=self.play(source='ja',paused=True)
+        self.assertEqual([r[:2] for r in state['rows']],[[15.5,16.5],[21,22]])
+        self.assertEqual(self.engine.translate.call_args_list[0].args[4],'')
+        self.assertEqual(self.engine.proofread.call_args_list[0].args[3],[])
+        self.assertEqual(live.speech_record(next(self.root.rglob('0.asr')))[2],'')
+
+    def test_overlap_stops_at_real_pause_on_either_side_and_preserves_close_turns(self):
+        left=[[9,10,'甲'],[14.1,15,'乙']]
+        right=[[24,25,'丙'],[29.1,30,'丁']]
+        active=[[19,20,'中']]
+        self.assertEqual(live.overlap_context(left,right,active,18,21,'ja'),('乙','丙'))
+        self.assertEqual(live.overlap_context(left,right,[[19.1,19.9,'中']],18,21,'ja'),('',''))
+        self.assertEqual(live.overlap_context(left,right,active,18,21,'en'),('甲 乙','丙 丁'))
+
+    def test_recovered_boundary_reply_can_restore_nearby_context(self):
+        primary=[[12,13,'甲']]
+        later=[[19,19.7,'丙']]
+        self.assertEqual(live.overlap_context([],later,primary,0,18,'ja'),('',''))
+        recovered=primary+[[16.6,17.8,'乙']]
+        self.assertEqual(live.overlap_context([],later,recovered,0,18,'ja'),('','丙'))
+
     def test_legacy_overlap_is_usable_while_next_asr_is_blocked(self):
         self.count=2
         self.play(target='original')
@@ -360,7 +673,8 @@ class ReviewPlayback(unittest.TestCase):
         self.model.transcribe.side_effect=lambda audio,language,**kw:self.infer(audio,language or 'ja',**kw)
         for source,target,revision in [('ja','zh','hy3-2212|proof4'),('auto','zh-Hant','hy3-2212|proof4'),
                                        ('en','zh','hy3-229|proof1'),('ja','fr','hy3-229')]:
-            tag=f'{self.movie.resolve()}|{stat.st_size}|{stat.st_mtime_ns}|0|{source}|turbo|{live.RECALL}|{revision}'
+            generation='|'+live.JP_TIMING_REVISION if source in ('ja','auto') else ''
+            tag=f'{self.movie.resolve()}|{stat.st_size}|{stat.st_mtime_ns}|0|{source}|turbo{generation}|{live.RECALL}|{revision}'
             if target!='fr':tag+='|natural|off'
             tag+='|' if target=='zh' else '||'+target
             key=hashlib.sha256(tag.encode()).hexdigest()[:16]

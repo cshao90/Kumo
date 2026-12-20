@@ -4,7 +4,7 @@ ManifestDPIAware true
 !include "MUI2.nsh"
 !include "x64.nsh"
 !include "LogicLib.nsh"
-!define KUMO_VERSION "2.3.7"
+!define KUMO_VERSION "2.3.8"
 !define UI_FILE "$LOCALAPPDATA\KumoData\ui-language.txt"
 Name "$(KumoName)"
 OutFile "Kumo-${KUMO_VERSION}-Setup-x64.exe"
