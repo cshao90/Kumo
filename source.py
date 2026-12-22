@@ -1,8 +1,31 @@
-from pathlib import Path
+"""Create a matching release source ZIP from a clean Git checkout."""
+from pathlib import Path, PurePosixPath
+import subprocess
 import zipfile
-with zipfile.ZipFile('Kumo-2.3.8-source.zip','w',zipfile.ZIP_DEFLATED) as z:
-    for pattern in ['*.cs','updates/*.cs','updates/notes.txt','updates/sign.py','build/patch.sh','build/sign238.sh','build/check222.sh','build/wine238.sh','build/gui238.py','build/wine-env','build/make221.sh','build/ref.sh','pkg/targets.json','pkg/*.py','pkg/*.sha256','pkg/使用说明.txt','pkg/llama/LICENSE.txt','pkg/py/python312._pth',
-                    '*.ico','*.nsi','mpc-hc64.ini','manifest.py','README.md','BUILDING.md','CHANGELOG.md','docs/Kumo-2.3.8-English.png','.gitignore','.gitattributes','COPYING.txt','tests/*.py','tests/*.json','tests/*.cs','tests/翻译回归.md','tests/Recheck.cmd',
-                    'test_context.py','requirements.txt','component-sha256.txt','build/compile.sh','build/bootstrap.py',
-                    'make.sh','source.py','model_pack.py','licenses/*','Kumo-2.3.8-Tests.txt']:
-        for p in sorted(Path('.').glob(pattern)):z.write(p)
+
+
+def build():
+    out = Path("Kumo-2.4.0-source.zip")
+    subprocess.run(["git", "diff", "--quiet", "HEAD", "--"], check=True)
+    paths = subprocess.check_output(["git", "ls-files", "-z"]).decode().split("\0")
+    listed = {PurePosixPath(p) for p in paths if p}
+    for p in listed:
+        if p.is_absolute() or ".." in p.parts or Path(p).is_symlink():
+            raise ValueError(f"Invalid source entry {p}")
+        if p.suffix.lower() in {".key", ".pem", ".pfx", ".kumo", ".exe", ".dll", ".gguf",
+                                ".mp4", ".mkv", ".srt", ".bin", ".avi", ".mp3", ".wav"}:
+            raise ValueError(f"Unexpected binary or private file {p}")
+    for p in Path("build/resources.txt").read_text().splitlines():
+        if p and PurePosixPath(p) not in listed:
+            raise ValueError(f"Untracked resource {p}")
+    subprocess.run(["git", "archive", "--format=zip", "-9", "--output=" + str(out), "HEAD"],
+                   check=True)
+    with zipfile.ZipFile(out) as archive:
+        files = {PurePosixPath(info.filename) for info in archive.infolist() if not info.is_dir()}
+        if files != listed or archive.testzip() is not None:
+            raise ValueError("Source archive failed inventory or CRC checks")
+        print(out, len(files), "source files", out.stat().st_size, "bytes")
+
+
+if __name__ == "__main__":
+    build()

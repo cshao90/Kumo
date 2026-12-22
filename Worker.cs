@@ -20,7 +20,7 @@ sealed class Worker:IDisposable {
         if(last>0&&Array.IndexOf(Host.Translators,fields[last])>=0)last--;
         return fields[last]=="fast"||(last>0&&fields[last-1]=="fast"&&Host.ValidDevice(fields[last]));
     }
-    public Worker(string script,string args) {
+    public Worker(string script,string args,JapanesePass pass=JapanesePass.Standard,bool useJapaneseText=false,bool textOnly=false,bool reuseTrial=false) {
         // JOBOBJECT_EXTENDED_LIMIT_INFORMATION on x64. Also stop the local LLM on exit.
         job=CreateJobObject(IntPtr.Zero,null);
         IntPtr ptr=Marshal.AllocHGlobal(144);
@@ -28,8 +28,12 @@ sealed class Worker:IDisposable {
             Marshal.Copy(new byte[144],0,ptr,144);
             Marshal.WriteInt32(ptr,16,0x2000);
             if(job==IntPtr.Zero||!SetInformationJobObject(job,9,ptr,144))throw new Exception("无法创建字幕任务");
-            var info=new ProcessStartInfo(Path.Combine(Host.Root,"py","pythonw.exe"),"-I -B -X utf8 \""+Path.Combine(Host.Root,script)+"\" "+args);
-            info.WorkingDirectory=Host.Root;info.UseShellExecute=false;info.CreateNoWindow=true;
+            var info=new ProcessStartInfo(Path.Combine(Host.Runtime,"py","pythonw.exe"),"-I -B -X utf8 \""+Path.Combine(Host.Root,script)+"\" "+args);
+            info.WorkingDirectory=Host.Runtime;info.UseShellExecute=false;info.CreateNoWindow=true;
+            info.EnvironmentVariables["KUMO_JP_PASS"]=pass==JapanesePass.Adaptive?"haas":pass==JapanesePass.CrossCheck?"cross":"standard";
+            info.EnvironmentVariables["KUMO_JP_TEXT"]=useJapaneseText?"1":"0";
+            info.EnvironmentVariables["KUMO_REQUIRE_TEXT"]=useJapaneseText&&textOnly?"1":"0";
+            info.EnvironmentVariables["KUMO_REUSE_SPEECH"]=reuseTrial?"1":"0";
             info.EnvironmentVariables["HF_HUB_OFFLINE"]="1";
             info.EnvironmentVariables["HF_HUB_DISABLE_TELEMETRY"]="1";
             bool fast=script=="live.py"&&IsFast(args);

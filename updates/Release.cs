@@ -30,7 +30,11 @@ public sealed class Release {
     public static readonly string Auto=Path.Combine(Data,"check-updates.txt");
     const int Max=12*1024*1024;
     public static readonly string[] Allowed={"使用说明.txt","common.py","contextual.py","download.py","live.py","targets.json","asr.sha256","turbo.sha256","Kumo.exe"};
-    public static string Short(Version value){return value.Revision>0?value.ToString(4):value.Build>0?value.ToString(3):value.ToString(2);}
+    public static string Short(Version value){
+        if(value.Revision>0)return value.ToString(4);
+        if(value.Build>0||(value.Build==0&&value>=new Version(2,4,0)))return value.ToString(3);
+        return value.ToString(2);
+    }
     public static Version Installed(string root){
         string path=Path.Combine(root,"Kumo.exe");
         if(!File.Exists(path)||!File.Exists(Path.Combine(root,"engine","mpc-hc64.exe"))||!File.Exists(Path.Combine(root,"py","pythonw.exe")))

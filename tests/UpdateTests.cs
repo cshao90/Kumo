@@ -46,20 +46,20 @@ class UpdateTests {
                 Assert(File.ReadAllBytes(Path.Combine("pkg",f)).SequenceEqual(File.ReadAllBytes(Path.Combine(root,f))),f+" differs");
             foreach(string f in kept)
                 Assert(File.ReadAllText(Path.Combine(root,f))=="untouched","unexpected overwrite of "+f);
-            Assert(Release.Installed(root)==new Version("2.3.8.0"),"wrong final version");
+            Assert(Release.Installed(root)==new Version("2.4.0.0"),"wrong final version");
             Reject(()=>Release.Apply(data,root));
             if(previous!=null)Reject(()=>Release.Apply(File.ReadAllBytes(previous),root));
-            Console.WriteLine("PASS upgrade from "+from+" to 2.3.8, all 9 files, preservation, tamper, invalid destination, retry and version checks");
+            Console.WriteLine("PASS upgrade from "+from+" to 2.4.0, all 9 files, preservation, tamper, invalid destination, retry and version checks");
         }finally{Directory.Delete(root,true);}
     }
 
     static void Main(string[] args){
-        var data=File.ReadAllBytes(args.Length>0?args[0]:"build/latest238.json");
-        var patch=Assembly.Load(File.ReadAllBytes("build/Kumo-2.3.8-Upgrade.exe"));
+        var data=File.ReadAllBytes(args.Length>0?args[0]:"build/latest240.json");
+        var patch=Assembly.Load(File.ReadAllBytes("build/Kumo-2.4.0-Upgrade.exe"));
         using(var s=patch.GetManifestResourceStream("release"))
             Assert(s!=null&&data.SequenceEqual(Release.Read(s)),"embedded payload differs");
         var item=Release.Verify(data);
-        Assert(item.version=="2.3.8.0"&&patch.GetName().Version==new Version(item.version),"version mismatch");
+        Assert(item.version=="2.4.0.0"&&patch.GetName().Version==new Version(item.version),"version mismatch");
         Assert(item.notes==File.ReadAllText("updates/notes.txt").Trim(),"release notes mismatch");
         Assert(item.files.Length==9,"unexpected file count");
         Console.WriteLine("PASS verified signature, embedded payload, version "+item.version+" and notes");
@@ -74,7 +74,8 @@ class UpdateTests {
         item.RequireNewer(new Version("2.3.5.0"));
         item.RequireNewer(new Version("2.3.6.0"));
         item.RequireNewer(new Version("2.3.7.0"));
-        Reject(()=>item.RequireNewer(new Version("2.3.8.0")));
+        item.RequireNewer(new Version("2.3.8.0"));
+        Reject(()=>item.RequireNewer(new Version("2.4.0.0")));
         Reject(()=>item.RequireNewer(new Version("9.0.0.0")));
         var bad=(byte[])data.Clone();bad[90]=(byte)(bad[90]==65?66:65);
         Reject(()=>Release.Verify(bad));
@@ -89,5 +90,6 @@ class UpdateTests {
         Upgrade(data,bad,new Version("2.3.5.0"),"build/latest235.json");
         Upgrade(data,bad,new Version("2.3.6.0"),"build/latest236.json");
         Upgrade(data,bad,new Version("2.3.7.0"),"build/latest237.json");
+        Upgrade(data,bad,new Version("2.3.8.0"),"build/latest238.json");
     }
 }

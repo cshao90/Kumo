@@ -6,7 +6,7 @@ import unicodedata
 from functools import lru_cache
 from contextlib import ExitStack
 sys.path.insert(0,str(Path(__file__).resolve().parent))
-from common import atomic,write_state,timestamp,Performance
+from common import atomic,write_state,timestamp,Performance,export_metadata
 from contextual import Translator,Jumped,target_name,TARGETS,RAW,shorten_loop,is_outro,canonical
 from contextual import outro_kinds,repetition_count,sakura_clauses,_JA_PERSON
 from download import check,gpu_directory,gpu_ready,translation_cuda
@@ -1789,11 +1789,22 @@ class SenseVoiceSmall:
                 tokens.append((round((int(i)-4)*.06,3),token,round(float(p),4)))
         return tokens,tags
 
-    def recover(self,audio,offset,lo,hi,rows,check=lambda:None,clues=()):
+    def listen(self,audio,offset,lo,hi):
+        a=max(0,round((lo-offset-2)*RATE))
+        b=min(len(audio),round((hi-offset+2)*RATE))
+        if b-a<400:return []
+        tokens,tags=self.decode(audio[a:b])
+        return [tokens,tags,offset+a/RATE,offset+b/RATE]
+
+    def recover(self,audio,offset,lo,hi,rows,check=lambda:None,clues=(),observation=None):
         a=max(0,round((lo-offset-2)*RATE))
         b=min(len(audio),round((hi-offset+2)*RATE))
         if b-a<400:return rows
-        tokens,tags=self.decode(audio[a:b])
+        if observation and len(observation)==4 and observation[2:]==[offset+a/RATE,offset+b/RATE]:
+            tokens,tags=observation[:2]
+        else:
+            tokens,tags=self.decode(audio[a:b])
+            if observation is not None:observation[:]=[tokens,tags,offset+a/RATE,offset+b/RATE]
         if '<|ja|>' not in tags:return rows
         # Music can contain speech. Require a separate positive Whisper
         # result for those slots. Breath and sound effects cannot fill gaps.
@@ -2387,14 +2398,24 @@ def valid_bounds(n,limits,total):
 def speech_record(path,total=None):
     try:
         data=json.loads(path.read_text('utf-8'))
-        if not isinstance(data,list) or len(data) not in (6,7) or data[5]!=RECALL:return None
+        if not isinstance(data,list) or len(data) not in (6,7,8) or data[5]!=RECALL:return None
         rows,before,after,lang,limits,_=data[:6]
         if not isinstance(before,str) or not isinstance(after,str):return None
         if not valid_slot(rows,limits,lang,3):return None
         if total and not valid_bounds(int(path.stem),limits,total):return None
         # Optional overlap times are only evidence for a translation. An
         # invalid hint cannot turn into a cue or invalidate good speech.
-        if len(data)==7:
+        if len(data)==8:
+            # Additional acoustic evidence contains bounded event types and times,
+            # never a second source of text. Ignore corrupt hints on restore.
+            events=data[7]
+            if (not isinstance(events,list) or len(events)>256 or
+                not all(isinstance(r,list) and len(r)==3 and
+                        r[0] in ('turn','overlap','change','fill','loop','reread','disputed','rate','boundary','word','onset','join','weak','quick','aside','unheard') and
+                        all(type(v) in (int,float) and math.isfinite(v) for v in r[1:]) and
+                        limits[0]-.001<=r[1]<=r[2]<=limits[1]+.001 for r in events)):
+                data=data[:7]
+        if len(data)==7 or (len(data)==8 and data[6]!=[]):
             marks=data[6]
             end=min(total or limits[1]+SPAN,limits[1]+SPAN)
             if (lang!='ja' or not isinstance(marks,list) or not 2<=len(marks)<=5
@@ -2437,7 +2458,7 @@ def settle_question(src,draft,second):
         return draft[:i]+draft[i+1:]
     return draft
 
-def chinese_display(src,text,lang,target,terms='',previous=''):
+def chinese_display(src,text,lang,target,terms='',previous='',*,from_speech=False):
     """Conservative final terminology check shared by the overlay and export.
 
     Do not feed these changes back into either model or the ASR cache.
@@ -2446,6 +2467,9 @@ def chinese_display(src,text,lang,target,terms='',previous=''):
     if lang!='ja' or target not in ('zh','zh-Hant') or RAW in text or terms.strip():
         return text
     traditional=target=='zh-Hant'
+    if from_speech:
+        from discourse import spoken_annotation
+        text=spoken_annotation(src,text,traditional)
     if re.search(r'[？?]$',src) and not re.search(r'[「」『』“”]|なんて|って言',src+text):
         # Keep names and particles such as 啦 in quoted speech. Only an
         # actual past-tense question warrants a perfective before 吗.
@@ -2481,20 +2505,58 @@ def chinese_display(src,text,lang,target,terms='',previous=''):
         text=re.sub('各[付出]各的','平攤' if traditional else '平摊',text)
     return text
 
+def touch_cache(directory):
+    # Expiry first checks the directory. Check audio can still depend on
+    # speech and review data on an SRT hit. Never recreate a cleared cache.
+    import stat
+    try:
+        meta=directory.lstat()
+        if stat.S_ISDIR(meta.st_mode) and not getattr(meta,'st_file_attributes',0)&0x400:
+            os.utime(directory,None)
+    except OSError:pass
+
+def export_allowed(file,folder):
+    """Only replace a known automatic export with untranslated rows.
+
+    A parse failure is not permission to replace an edited subtitle.
+    Check at commit, since a long job can outlive user edits.
+    """
+    import stat
+    try:info=file.lstat()
+    except FileNotFoundError:return True
+    except OSError:return False
+    if not stat.S_ISREG(info.st_mode) or getattr(info,'st_file_attributes',0)&0x400:return False
+    if not 0<info.st_size<=12*1024*1024:return False
+    try:
+        path=folder/'review.meta'
+        if path.stat().st_size>4*1024*1024:return False
+        note=json.loads(path.read_text('utf-8'))
+        if not isinstance(note,dict) or note.get('stamp')!=info.st_mtime_ns:return False
+        data=file.read_bytes()
+        return RAW.encode() in data and note.get('retry_hash')==hashlib.sha256(data).hexdigest()
+    except (OSError,ValueError,OverflowError,RecursionError):return False
+
 def saved_rows(file):
     # Only use the exact content/track/target-specific completed export.
-    if not file.is_file() or file.stat().st_size>12*1024*1024:return []
     rows=[]
     def seconds(t):
-        h,m,s,ms=map(int,re.split('[:,]',t))
+        stamp=re.fullmatch(r'([0-9]{1,5}):([0-5][0-9]):([0-5][0-9])[,.]([0-9]{3})',t.strip())
+        if not stamp:raise ValueError('Invalid subtitle time')
+        h,m,s,ms=map(int,stamp.groups())
         return h*3600+m*60+s+ms/1000
     try:
-        for block in file.read_text('utf-8-sig').strip().split('\n\n'):
+        if not file.is_file() or file.stat().st_size>12*1024*1024:return []
+        with file.open('rb') as f:
+            codec='utf-16' if f.read(2) in (b'\xff\xfe',b'\xfe\xff') else 'utf-8-sig'
+        for block in re.split(r'\n(?:[^\S\n]*\n)+',file.read_text(codec).strip()):
             index,timing,line=block.split('\n',2)
-            a,b=map(seconds,timing.split(' --> '))
-            if RAW in line.strip() or not line.strip() or not index.isdigit() or a<0 or b<=a or (rows and rows[-1][0]>a):return []
+            a,b=map(seconds,timing.split('-->'))
+            # Editors can leave whitespace on a blank separator. An absent
+            # separator must not turn the rest of the film into one cue.
+            if '-->' in line and re.search(r'(?m)^[ \t]*[0-9]+:[0-9]+:[0-9]+(?:[.,][0-9]+)?[ \t]*-->',line):return []
+            if RAW in line or not line.strip() or not index.strip().isdigit() or a<0 or b<=a or (rows and rows[-1][0]>a):return []
             rows.append([a,b,line.strip()])
-    except (OSError,ValueError):return []
+    except (OSError,ValueError,OverflowError):return []
     return rows
 
 def ranges(cache,total,extra=()):
@@ -2644,14 +2706,13 @@ class ReviewQueue:
         elif self.fallback:self.note=f'审校结束，{self.fallback} 批保留初译'
         else:self.note='审校完成'
 
-    def restore(self,folder,dest):
+    def restore(self,folder,dest,*,metadata=None):
         # Final SRTs are written only after every batch is settled. A user
         # may have cleared the cache but kept the exported subtitles.
         if not self.enabled:return
         self.note='已载入本地字幕'
         try:
-            meta=json.loads((folder/'review.meta').read_text('utf-8'))
-            if meta['stamp']!=dest.stat().st_mtime_ns:return
+            meta=export_metadata(folder,dest) if metadata is None else metadata
             total,fallback=meta['total'],meta['fallback']
             if type(total) is not int or type(fallback) is not int or not 0<=fallback<=total:return
             self.total=self.done=total
@@ -2670,7 +2731,7 @@ class ReviewQueue:
         playable=ranges(ready,total)
         end=next((b for a,b in playable if a<=t<b),0)
         if not complete and not end:return None
-        if self.policy=='flow' and goal and end<total and end-t<goal:
+        if not complete and self.policy=='flow' and goal and end<total and end-t<goal:
             self.running=False
             self.note='优先补足播放缓冲'
             return None
@@ -2844,6 +2905,7 @@ class SpeechPump:
         self.request=None
         self.failure=None
         self.preview=None
+        self.previewed=None
         self.decode_errors={}
         self.claimed=set()
         self.started=set()
@@ -2871,6 +2933,16 @@ class SpeechPump:
         with self.cv:
             self.started.add(n)
             self.cv.notify_all()
+
+    def offer_current(self,n,epoch,data):
+        # Do not evict an urgent seek suffix or queue speculative work.
+        with self.cv:
+            if (self.stop or self.request!=(n,epoch) or self.preview is not None
+                    or self.previewed==(n,epoch) or n in self.known or self.failure is not None):return False
+            self.previewed=(n,epoch)
+            self.preview=(n,epoch,data)
+            self.cv.notify_all()
+            return True
 
     def offer(self,n,epoch,data):
         # At most one current seek preview, never a complete cache record.
@@ -3013,7 +3085,8 @@ class SpeechPump:
 
 
 def play(video,track,status,source,base,mode,target='zh',performance='fast',device='auto',mt='hy',
-         style='natural',review='on',policy='flow'):
+         style='natural',review='on',policy='flow',*,lab_root=None,adaptive=False,prefer_jp_text=False,require_jp_text=False,
+         standard_duo=False,optional_models=None):
     if mode not in ('asr','turbo','anime','duo'):raise ValueError('请选择支持的识别模型')
     if mt not in ('hy','sakura'):raise ValueError('请选择支持的翻译模型')
     if style not in ('natural','faithful') or review not in ('on','off','semantic','prefer') or policy not in ('flow','quality'):
@@ -3036,17 +3109,56 @@ def play(video,track,status,source,base,mode,target='zh',performance='fast',devi
     import av
     video=video.resolve(strict=True)
     stat=video.stat()
-    glossary=base/'terms.txt'
+    output=base if lab_root is None else lab_root
+    lab=lab_root is not None and mode=='duo'
+    glossary=output/'terms.txt'
     terms=glossary.read_text('utf-8-sig')[:400] if glossary.exists() else ''
     speech_tag=f'{video}|{stat.st_size}|{stat.st_mtime_ns}|{track}|{source}|{mode}'
     if mode=='anime':speech_tag+='|'+ANIME_REVISION
     elif source in ('ja','auto'):speech_tag+='|'+JP_TIMING_REVISION
+    clock=status.with_suffix('.pos')
+    state=position(clock,(0,True,0,0))
+    text_track=None
+    label_flag={}
+    if require_jp_text and not (lab and prefer_jp_text):
+        raise ValueError('请检查日语增强模型')
+    if lab and prefer_jp_text:
+        from timed_jp import choose
+        write_state(status,'读取音轨',jp_text='checking')
+        with av.open(str(video),container_options={'protocol_whitelist':'file'}) as probe:
+            duration=(probe.duration or 0)/av.time_base or state[2]
+        if duration>0:
+            def scan_text(consumed):
+                write_state(status,'读取音轨',jp_text='scanning',jp_read=consumed//(1024*1024))
+            text_track=choose(video,duration,av,cache=output/'Subtitles'/'.cache',notify=scan_text)
+        if require_jp_text and text_track is None:
+            write_state(status,'未找到可用日文字幕，请下载语音模型',error=True,jp_text='missing')
+            return
+        label_flag={'jp_text':text_track.kind if text_track else 'audio'}
+    # A legacy Turbo + SenseVoice selection may use an existing Japanese
+    # track without the extra acoustic weights. If a track is missing, the
+    # original path, including its 2.3.8 cache keys, must remain available.
+    if standard_duo and text_track is None:lab=False
+    if lab:
+        import evidence
+        speech_tag+='|'+evidence.REVISION
+        if adaptive and text_track is None:speech_tag+='|'+evidence.ADAPTIVE_REVISION
+    if text_track:
+        # Never reuse a translation of different source text.
+        # All speech profiles share the same timed transcript. Earlier
+        # adaptive builds included an irrelevant audio-only revision.
+        old_timed_tag=speech_tag+'|'+evidence.ADAPTIVE_REVISION+'|'+text_track.stamp
+        speech_tag+='|'+text_track.stamp
     source_key=hashlib.sha256(speech_tag.encode()).hexdigest()[:16]
+    # All explicitly Japanese profiles can display the cached transcript.
+    # Only the additional acoustic passes produce listening flags. In
+    # particular, falling back from text to base Duo must keep Check audio.
+    if source=='ja':label_flag['listen_key']=source_key
     # A plausible but incomplete transcript can hide a missing reply. Bind
     # translated slots and SRT names to the recognizer generation too. Older
     # SRT exports (including manual edits) stay untouched.
     revision='hy3-2212' if source in ('ja','auto') and target in ('zh','zh-Hant') else 'hy3-229'
-    if mt=='sakura':revision='sakura-238'
+    if mt=='sakura':revision='sakura-lab-stable1' if lab and style=='natural' else 'sakura-238'
     if target=='original':revision=RECALL
     chinese=target in ('zh','zh-Hant')
     joint_reading=mt=='sakura' and chinese and style=='natural'
@@ -3056,21 +3168,31 @@ def play(video,track,status,source,base,mode,target='zh',performance='fast',devi
         proof_version='proof4' if source in ('ja','auto') else 'proof1'
         revision+=f'|{proof_version}|{style}|{review}'
     proofs=ReviewQueue(chinese and review!='off',policy)
+    fresh_sakura=bool(lab and joint_reading and proofs.enabled and policy=='quality')
+    if fresh_sakura:revision+='|fresh-prompt1'
+    previous_revision=revision
+    if text_track is not None and target!='original':revision+='|timed-head2'
     # Independent renders include neighbouring source lines. Keep the
     # reservation short and checkpoint each group separately after a seek.
     if review in ('semantic','prefer'):proofs.size=4
-    tag=f'{speech_tag}|{RECALL}|{revision}|{terms}'
-    key=hashlib.sha256((tag if target=='zh' else tag+'|'+target).encode()).hexdigest()[:16]
+    def translation_key(version,tag_base=speech_tag):
+        tag=f'{tag_base}|{RECALL}|{version}|{terms}'
+        return hashlib.sha256((tag if target=='zh' else tag+'|'+target).encode()).hexdigest()[:16]
+    key=translation_key(revision)
     suffix=target if target in TARGETS else 'lang-'+hashlib.sha256(target.encode()).hexdigest()[:8]
-    dest=base/'Subtitles'/f'{video.stem[:40]}.{key}.{suffix}.srt'
+    dest=output/'Subtitles'/f'{video.stem[:40]}.{key}.{suffix}.srt'
     original=dest.parent/f'{video.stem[:40]}.{source_key}.{RECALL}.original.srt'
+    if text_track and not os.path.lexists(original):
+        previous_id=hashlib.sha256(old_timed_tag.encode()).hexdigest()[:16]
+        old_original=dest.parent/f'{video.stem[:40]}.{previous_id}.{RECALL}.original.srt'
+        # A translated export must not hide a previously edited original by
+        # creating a second, higher-priority copy under the new shared key.
+        if saved_rows(old_original):original=old_original
     if target=='original':dest=original
     speech=dest.parent/'.cache'/('speech-'+source_key)
     folder=dest.parent/'.cache'/key
-    clock=status.with_suffix('.pos')
-    state=position(clock,(0,True,0,0))
     cache={}
-    write_state(status,'读取音轨')
+    write_state(status,'读取音轨',**label_flag)
     fast=performance=='fast'
     compact=low_memory()
     asr_threads,mt_threads,parallel=allocation(fast,compact)
@@ -3086,10 +3208,17 @@ def play(video,track,status,source,base,mode,target='zh',performance='fast',devi
     # buffer when paused just before a slot boundary (quiet cut ±0.95 s).
     ahead=34 if fast else max(AHEAD,math.ceil((120+1)/SPAN))
     with Performance(clock,status.with_suffix('.perf'),fast) as perf, av.open(str(video),container_options={'protocol_whitelist':'file'}) as media, ExitStack() as tasks:
-        if not 0<=track<len(media.streams.audio):raise ValueError('请选择视频内的音轨')
-        total=(media.duration or 0)/av.time_base or state[2]
+        if text_track is None and not 0<=track<len(media.streams.audio):raise ValueError('请选择视频内的音轨')
+        # Reuse the same validated duration for track selection and rendering.
+        total=duration if text_track else ((media.duration or 0)/av.time_base or state[2])
         if total<=0 or not math.isfinite(total):raise ValueError('无法读取视频时长')
+        if lab_root is not None:label_flag['subtitle_duration']=total
         count=max(1,math.floor((total-2)/SPAN)+1)
+        timeline=text_track.intervals(SPAN,count,total,RECALL) if text_track else None
+        def read_packet(path,limit):
+            if timeline is None:
+                return speech_record(path,limit)
+            return timeline.packet(int(path.stem))
         perf.asr_total=count
         perf.assist_mode=device=='gpu-assist'
         if perf.assist_mode:
@@ -3101,21 +3230,53 @@ def play(video,track,status,source,base,mode,target='zh',performance='fast',devi
             else:perf.assist_note='等待全层 GPU 翻译就绪'
         if target=='original':perf.translation_device='仅原文'
         saved=saved_rows(dest)
+        # Opening batches need a separate work cache. A finished export of
+        # this exact timed source may contain edits to both text and times.
+        # Prefer the current file, even on a partial or unreadable export.
+        if timeline is not None and target!='original' and not saved and not os.path.lexists(dest):
+            keys=[translation_key(previous_revision),translation_key(revision,old_timed_tag),
+                  translation_key(previous_revision,old_timed_tag)]
+            for old_key in keys:
+                old_file=dest.with_name(f'{video.stem[:40]}.{old_key}.{suffix}.srt')
+                prior_rows=saved_rows(old_file)
+                if prior_rows:
+                    saved,dest=prior_rows,old_file
+                    folder=folder.with_name(old_key)
+                    break
+        unreadable_export=False
+        if timeline is not None and target=='original' and not saved:
+            # The entire verified source is ready. A long film does not need
+            # hundreds of simulated ASR/MT jobs to display it or to seek.
+            dest.parent.mkdir(parents=True,exist_ok=True)
+            unreadable_export=not export_allowed(dest,folder)
+            if not unreadable_export:atomic(dest,srt(timeline.rows,2))
+            saved=[list(row) for row in timeline.rows]
         if saved:
+            for directory in (speech,folder):touch_cache(directory)
             if perf.assist_mode:perf.assist_note='字幕已缓存，无需辅助'
             perf.device="读取本地字幕"
             perf.translation_device="已就绪"
             perf.asr_done=count
-            proofs.restore(folder,dest)
-            write_state(status,'已载入本地字幕 · '+language_label,progress=100,done=True,
-                        rows=saved,ranges=[[0,total]],file=str(dest),parallel=False,ahead=0,
+            metadata=export_metadata(folder,dest)
+            proofs.restore(folder,dest,metadata=metadata)
+            if lab:
+                marks=evidence.saved_points(folder,dest,total,metadata=metadata)
+                if not marks and timeline is None and target=='original':
+                    marks=evidence.original_points(speech,saved,total,count,speech_record)
+            if timeline is not None:
+                trusted=bool(metadata.get('srt_hash')) if target!='original' else (
+                    len(saved)==len(timeline.rows) and all(a[2]==b[2] for a,b in zip(saved,timeline.rows)))
+                label_flag['jp_lines']=timeline.sources(saved,trusted_order=trusted)
+            message='已读取原稿，保留无法读取的原有字幕文件' if unreadable_export else '已载入本地字幕 · '+language_label
+            write_state(status,message,progress=100,done=True,
+                        rows=saved,ranges=[[0,total]],file='' if unreadable_export else str(dest),parallel=False,ahead=0,
                         reviewed_ranges=[[0,total]],review_total=proofs.total,review_done=proofs.done,
-                        review_fallback=proofs.fallback,review_seconds=0.,review_note=proofs.summary())
+                        review_fallback=proofs.fallback,review_seconds=0.,review_note=proofs.summary(),
+                        **({'listen':marks} if lab else {}),**label_flag)
             return
         for directory in (speech,folder):
             directory.mkdir(parents=True,exist_ok=True)
-            try:os.utime(directory,None)
-            except OSError:pass
+            touch_cache(directory)
         for file in folder.glob('*.json'):
             try:
                 n=int(file.stem)
@@ -3123,18 +3284,19 @@ def play(video,track,status,source,base,mode,target='zh',performance='fast',devi
                 if (0<=n<count and isinstance(part,dict)
                     and valid_slot(part.get('rows'),part.get('limits'),part.get('lang'),4)
                     and valid_bounds(n,part['limits'],total)):
+                    if lab:part['listen']=evidence.safe_points(part.get('listen'),*part['limits'])
                     cache[n]=part
             except (OSError,ValueError,OverflowError):pass
         # Build a lightweight index, including silent and already translated
         # slots. Do not instantiate either model for a complete cache.
         for n,part in cache.items():proofs.register(n,part)
-        known=set(cache)
+        known=set(range(count)) if timeline is not None else set(cache)
         boundaries={n:part['limits'] for n,part in cache.items()}
         for file in speech.glob('*.asr'):
             if file.stem.isdigit() and len(file.stem)<10:
                 n=int(file.stem)
                 if 0<=n<count and n not in known:
-                    record=speech_record(file,total)
+                    record=read_packet(file,total)
                     if record is not None:
                         known.add(n)
                         boundaries[n]=record[4]
@@ -3142,6 +3304,9 @@ def play(video,track,status,source,base,mode,target='zh',performance='fast',devi
         if perf.assist_mode and len(known)==count:perf.assist_note='已复用原文，无需辅助'
         perf.total=total
         partial={}
+        # A confirmed first cue is visible only while the rest of the same
+        # slot is in flight. Never count it as completed or feed it back.
+        opening=None
         # A suffix can already be playable while its prefix awaits backfill.
         # Keep it in memory only, never in a finished SRT or slot on disk.
         tails={}
@@ -3151,44 +3316,87 @@ def play(video,track,status,source,base,mode,target='zh',performance='fast',devi
         # A jump can interrupt the rest of a slot just after the initial
         # pair became visible. Reuse it only for an identical backfill.
         interrupted_pair=None
+        # A seek preview and the full group can make the exact same
+        # request after a silence split. Retain at most eight completed
+        # requests from uncommitted, explicitly timed Japanese slots.
+        timed_drafts={}
         initial_epoch=state[3]
         focus_epoch=None
         @lru_cache(maxsize=8192)
         def display(src,text,lang,previous):
-            return chinese_display(src,text,lang,target,terms,previous)
+            if lab and joint_reading and lang=='ja' and not terms.strip() and RAW not in text:
+                from discourse import protect_reaction
+                text=protect_reaction(src,text,spoken=text_track is None)
+            return chinese_display(src,text,lang,target,terms,previous,
+                                   from_speech=lab and text_track is None)
         def rendered(parts):
             prior=None
             for i in sorted(parts):
                 part=parts[i]
                 lang=part.get('lang')
+                blocked=[(x,y) for x,y,k in part.get('listen',()) if k in (1,2,8)] if lab else ()
                 for a,b,raw,text in part['rows']:
                     previous=''
+                    weak=bool(blocked) and any(a<y and b>x for x,y in blocked)
+                    if weak or (prior and any(prior[2]<=x<a for x,y in blocked)):prior=None
                     if (prior and lang=='ja' and '自分で' in raw and prior[0] in (i,i-1)
                             and prior[1]==lang and -2<=a-prior[2]<=4):
                         previous=prior[3]
-                    yield a,b,raw,display(raw,text,lang,previous)
-                    prior=(i,lang,b,raw)
+                    end=timeline.finish(a,b,raw) if timeline is not None else b
+                    yield a,end,raw,display(raw,text,lang,previous)
+                    prior=None if weak else (i,lang,b,raw)
         def publish(msg,done=False):
             visible={**cache,**tails,**partial}
+            if opening and not done:
+                n,epoch,early=opening
+                if (n not in visible and epoch==state[3] and early['limits'][1]>state[0]
+                        and landing(state[0],count,boundaries)==n):
+                    visible[n]=early
+                    # The pump can commit its .asr between two UI updates.
+                    # It is still the provisional translation on screen until
+                    # a draft, tail or final translation actually supersedes it.
+                    msg='临时字幕 · 正在复听'
             # Seeking back within a partly translated slot can yield two
             # disjoint playable spans. Keep the ready suffix visible without
             # declaring the untranslated middle buffered.
             extra=[]
             for n in partial.keys() & tails.keys():
                 visible[n]={**partial[n],'rows':partial[n]['rows']+tails[n]['rows']}
+                if lab:visible[n]['listen']=evidence.collect({0:partial[n],1:tails[n]})
                 extra.append(tuple(tails[n]['limits']))
             perf.completed=sum(max(0,r[1]-r[0]) for r in ranges(cache,total))
             playable=ranges(visible,total,extra)
+            review_state=proofs.fields(cache,playable,total)
+            if timeline is not None:
+                playable=timeline.coverage(playable,cache)
+                review_state['reviewed_ranges']=(timeline.coverage(review_state['reviewed_ranges'],cache,proofs.pending)
+                                                 if proofs.enabled else playable)
+                rendered_lines=list(rendered(visible))
+                label_flag['jp_lines']=[raw for a,b,raw,zh in rendered_lines]
+            else:rendered_lines=rendered(visible)
             write_state(status,msg,progress=round(len(cache)*100/count),done=done,
-                        parallel=parallel,ahead=math.ceil(total) if state[1] else ahead*SPAN,rows=[[a,b,zh] for a,b,raw,zh in rendered(visible)],ranges=playable,
-                        **proofs.fields(cache,playable,total),
-                        file=str(dest) if done and dest.is_file() else '')
+                        parallel=parallel,ahead=math.ceil(total) if state[1] else ahead*SPAN,rows=[[a,b,zh] for a,b,raw,zh in rendered_lines],ranges=playable,
+                        **review_state,
+                        **({'listen':evidence.collect(visible)} if lab else {}),
+                        file=str(dest) if done and not unreadable_export and dest.is_file() else '',**label_flag)
         parked=False
         loaded=None
         asr=None
         cuda_libraries=None
         gpu_marker=status.with_suffix('.gpu')
         translator=None
+        def release_translator():
+            nonlocal translator
+            if translator is None:return
+            # Always retire the last instance on normal completion, a model
+            # error or a seek cancellation before the worker exits.
+            release=getattr(translator,'dispose',None)
+            if callable(release):release()
+            else:
+                close=getattr(translator,'close',None)
+                if callable(close):close()
+            translator=None
+        tasks.callback(release_translator)
         idle=False
         pump=None
         decoder=threading.Lock()
@@ -3197,6 +3405,10 @@ def play(video,track,status,source,base,mode,target='zh',performance='fast',devi
         # the IPC GPU assistant. The GPU model continues to be Turbo only.
         sense_lock=threading.Lock()
         sense=None
+        observer=None
+        if lab:
+            observer=evidence.Pipeline(optional_models or lab_root/'models',int(fast and not compact and asr_threads>=6),adaptive)
+            tasks.callback(observer.close)
         compute=None
 
 
@@ -3207,7 +3419,7 @@ def play(video,track,status,source,base,mode,target='zh',performance='fast',devi
             if translator is not None:
                 if getattr(translator,'performance',None) is perf and translator.cuda is None:
                     gpu_translation=None
-                translator.close()
+                release_translator()
             if should_use_cuda(base,device):
                 # Reserve Whisper first. An 8 GiB card can hold the recognizer
                 # even when it cannot fit every layer of the translator.
@@ -3320,11 +3532,11 @@ def play(video,track,status,source,base,mode,target='zh',performance='fast',devi
             # The preceding transcription may already exist without its translation.
             if not history and slot>0:
                 try:
-                    prev=speech_record(speech/f'{slot-1}.asr',total)
+                    prev=read_packet(speech/f'{slot-1}.asr',total)
                     history=prev[0][-8:]
                     previous=prev[3]
                 except (ValueError,IndexError,TypeError,OSError):pass
-            data=speech_record(job,total)
+            data=read_packet(job,total)
             if data is not None:
                 return data
             started=pump.local.state if pump is not None else state
@@ -3363,27 +3575,98 @@ def play(video,track,status,source,base,mode,target='zh',performance='fast',devi
                     if start>end:split=min(seek,round((end+start)/2,3))
             # Per call, not per worker. A seek preview must never supply
             # the time evidence for the prefix or a different slot.
-            marks=[]
+            marks=[];events=[]
             def window(samples,origin,left,right):
+                nonlocal sense
                 check_seek(slot,started)
-                return recognize_window(samples,origin,left,right,previous,slot,started,spans,
-                                        marks if right==hi else None)
+                source_pcm=samples if observer else None
+                samples=level_dialogue(samples)
+                future=None
+                first=[]
+                if observer:
+                    def current():check_seek(slot,started)
+                    view=None
+                    if adaptive:
+                        def listen():
+                            nonlocal sense
+                            with sense_lock:
+                                current()
+                                if sense is None:sense=SenseVoiceSmall(base/'models'/'sense',asr_threads)
+                                current()
+                                return sense.listen(samples,origin,left,right)
+                        view,first,reading=observer.screen(samples,origin,left,right,current,listen,japanese_clean)
+                        current()
+                        if reading and reading.accepted:
+                            cues=reading.rows
+                            if (valid_slot(cues,[left,right],'ja',3) and
+                                    filter_outros(cues,None,0,lambda a,b:False)==cues):
+                                events.append(('quick',left,right))
+                                return cues,'','','ja',(left,right)
+                        if view is not None:
+                            # A coherent low-voiced passage can be decoded
+                            # before an ordinary VAD has removed whole words.
+                            from lowvoice import route
+                            def local_decode(clip):
+                                nonlocal sense
+                                with sense_lock:
+                                    current()
+                                    if sense is None:sense=SenseVoiceSmall(base/'models'/'sense',asr_threads)
+                                    current()
+                                    return sense.decode(clip)
+                            def local_quick():
+                                observer.prepare_quick(current)
+                                return observer.quick
+                            soft=route(view,left,right,samples,source_pcm,level_dialogue,
+                                       observer.independent,local_decode,local_quick,current,japanese_clean)
+                            current()
+                            if (soft and valid_slot(soft,[left,right],'ja',3) and
+                                    filter_outros(soft,None,0,lambda a,b:False)==soft):
+                                events.append(('quick',left,right))
+                                return soft,'','','ja',(left,right)
+                        if (reading and not reading.accepted and pump is not None and policy=='flow'):
+                            cursor,paused,_=playback(clock,started)
+                            if (not paused and cursor[3]==started[3] and left<=cursor[0]<right and
+                                    landing(cursor[0],count,boundaries)==slot):
+                                from routing import preview
+                                cue=preview(reading,view,first,cursor[0],japanese_clean)
+                                if cue:pump.offer_current(slot,started[3],cue)
+                    future=observer.launch(samples,origin,left,right,current,view)
+                try:
+                    return recognize_window(samples,origin,left,right,previous,slot,started,spans,
+                                            marks if right==hi else None,future,events,source_pcm,first)
+                finally:
+                    if future is not None:future.cancel()
             if split is None:
                 result=window(audio,offset,lo,hi)
             else:
                 cut=round((split-offset)*RATE)
                 suffix=window(audio[cut:],split,split,hi)
-                pump.offer(slot,started[3],suffix)
-                prefix=window(audio[:cut],offset,lo,split)
-                result=(prefix[0]+suffix[0],prefix[1],suffix[2],suffix[3] or prefix[3],(lo,hi))
+                if observer is not None and adaptive:
+                    # The seek cut may leave a lone whispered phrase on
+                    # either side. Both lost the multi-utterance evidence
+                    # needed to check them together. Only the complete,
+                    # normally levelled interval can be committed to disk.
+                    if suffix[0]:
+                        pump.offer(slot,started[3],evidence.Preview(suffix,events))
+                    check_seek(slot,started)
+                    marks.clear()
+                    events.clear()
+                    result=window(audio,offset,lo,hi)
+                else:
+                    preview_data=evidence.Preview(suffix,events) if observer else suffix
+                    pump.offer(slot,started[3],preview_data)
+                    prefix=window(audio[:cut],offset,lo,split)
+                    result=(prefix[0]+suffix[0],prefix[1],suffix[2],suffix[3] or prefix[3],(lo,hi))
             record=[*result,RECALL]
-            if marks:record.append(marks)
+            if observer:
+                check_seek(slot,started)
+                record.extend([marks,events])
+            elif marks:record.append(marks)
             atomic(job,json.dumps(record,ensure_ascii=False))
             return record
 
-        def recognize_window(audio,offset,lo,hi,previous,slot,started,spans,marks):
+        def recognize_window(audio,offset,lo,hi,previous,slot,started,spans,marks,future,events,source_pcm,first):
             nonlocal sense
-            audio=level_dialogue(audio)
             items=[];before=after='';lang=None
             # VAD can confirm speech, but not the words. Double-check only
             # plausible outro formulas using the isolated audio without the
@@ -3463,7 +3746,7 @@ def play(video,track,status,source,base,mode,target='zh',performance='fast',devi
                 return items,before,after,lang if items else None,(lo,hi)
             retry_spans=[]
             weak=[];clues=[]
-            leading=[];trailing=[]
+            leading=[];trailing=[];edge_words=()
             if len(audio) and abs(audio).max()>.0005:
                 # Keep context in the translator. Whisper can echo a prior
                 # prompt during pauses, especially over music and breath.
@@ -3489,6 +3772,7 @@ def play(video,track,status,source,base,mode,target='zh',performance='fast',devi
                     lang=info.language
                     if lang=='ja':
                         segments=list(speech_evidence(segments,clip,origin))
+                        if observer:edge_words=tuple(evidence.cut_words(segments,origin,lo,hi,inside=True))
                         if mode=='duo':weak=list(_weak_kana(segments,origin,lo,hi))
                     for row in phrases(segments,origin,lo,hi,clip,lang):
                         if shorten_loop(row[2])!=row[2]:retry_spans.append(row)
@@ -3539,21 +3823,45 @@ def play(video,track,status,source,base,mode,target='zh',performance='fast',devi
                     items.extend(filter_outros([[a,b,text]],audio,offset,confirm_outro))
             items.sort(key=lambda row:row[0])
             items=clean_rows(items,lang,audio,offset,filtered=True)
-            if mode=='duo' and (items or gaps):
+            if mode=='duo' and (items or gaps or observer):
+                def valid_epoch():check_seek(slot,started)
+                if not (items or gaps):first=[]
+                primary={tuple(v) for v in items} if observer else ()
                 with sense_lock:
-                    check_seek(slot,started)
+                    valid_epoch()
                     if sense is None:
                         sense=SenseVoiceSmall(base/'models'/'sense',asr_threads)
-                    check_seek(slot,started)
-                    items=sense.recover(audio,offset,lo,hi,items,lambda:check_seek(slot,started),clues)
-                    if items:lang='ja'
-                    check_seek(slot,started)
+                    valid_epoch()
+                    if items or gaps:
+                        record_first={'observation':first} if observer else {}
+                        items=sense.recover(audio,offset,lo,hi,items,valid_epoch,clues,**record_first)
+                if observer:
+                    prior=items
+                    def early(view):
+                        if pump is None or policy!='flow' or not primary:return
+                        cursor,paused,_=playback(clock,started)
+                        if (paused or cursor[3]!=started[3] or not lo<=cursor[0]<hi
+                                or landing(cursor[0],count,boundaries)!=slot):return
+                        cue=evidence.prompt_preview(prior,view,cursor[0],japanese_clean)
+                        if cue and tuple(cue[0][0]) in primary:
+                            pump.offer_current(slot,started[3],cue)
+                    # ORT's run method is safe on concurrent requests. Do
+                    # not block a second worker behind the acoustic checks.
+                    items,edits=observer.finish(future,audio,offset,lo,hi,items,sense,first,
+                                                valid_epoch,japanese_clean,source_pcm,level_dialogue,edge_words,early)
+                    if items!=prior:
+                        verified={tuple(v) for v in prior}
+                        safe={tuple(v) for v in filter_outros(items,None,0,lambda a,b:False)}
+                        items=[v for v in items if tuple(v) in verified or tuple(v) in safe]
+                    events.extend(edits)
+                if items:lang='ja'
+                valid_epoch()
             before,after=overlap_context(leading,trailing,items,lo,hi,lang)
             if lang=='ja' and marks is not None and after:
                 marks.extend(split_word_timing(items,hi,after,trailing))
             return items,before,after,lang,(lo,hi)
         def recognize(slot,history,previous):
-            data=speech_record(speech/f'{slot}.asr',total)
+            data=read_packet(speech/f'{slot}.asr',total)
             if data is not None:return recognize_inner(slot,history,previous)
             with perf.stage('speech',total-slot*SPAN if slot==count-1 else SPAN):
                 return recognize_inner(slot,history,previous)
@@ -3574,7 +3882,10 @@ def play(video,track,status,source,base,mode,target='zh',performance='fast',devi
                 translator.cuda=gpu_translation
             translator.performance=perf
             translator.style=style
-            if mt=='sakura':translator.action_check=review!='off'
+            if mt=='sakura':
+                translator.action_check=review!='off'
+                translator.fresh_sakura=fresh_sakura
+                translator.spoken_reactions=lab and timeline is None
             if needed and compact and loaded is not None and not parked:
                 import gc
                 asr.model.unload_model()
@@ -3595,18 +3906,33 @@ def play(video,track,status,source,base,mode,target='zh',performance='fast',devi
             edge=limits[0 if prior else 1]
             side=1 if prior else 0
             peer=cache.get(other)
-            if peer is None:
-                data=speech_record(speech/f'{other}.asr',total)
+            # A draft only needs Japanese, never a provisional translation.
+            # Reconstruct the same upstream Japanese clauses that normal
+            # forward playback sees. The downstream edge uses unjoined ASR.
+            anchored=lab and joint_reading and overlap is not None
+            if anchored or peer is None:
+                data=read_packet(speech/f'{other}.asr',total)
                 if data is not None:
-                    peer=dict(rows=data[0],limits=data[4],lang=data[3])
-                elif other in tails and abs(tails[other]['limits'][side]-edge)<=.002:
+                    observed=data[0]
+                    if timeline is None and anchored and prior and data[3]=='ja':
+                        if len(data)>=7 and data[6]:
+                            following=japanese_neighbor(other,data[4],1,'')
+                            observed=echoed_action(observed,data[4][1],data[2],data[6],following)
+                        flags=evidence.hints(data)
+                        observed=evidence.clauses(observed,flags,sakura_clauses) if flags else sakura_clauses(observed)
+                    peer=dict(rows=observed,limits=data[4],lang=data[3])
+                elif not anchored and other in tails and abs(tails[other]['limits'][side]-edge)<=.002:
                     peer=tails[other]
             if peer is not None:
                 if peer['lang']!='ja' or abs(peer['limits'][side]-edge)>.002:return []
                 group=peer['rows'][-5:] if prior else peer['rows'][:5]
+                if lab:
+                    hints=read_packet(speech/f'{other}.asr',total)
+                    guards=evidence.context_guards(peer,hints)
+                    group=evidence.trusted_context(group,guards,step,edge)
                 return [row if len(row)==4 else [*row,''] for row in group]
             if overlap is None:
-                data=speech_record(speech/f'{n}.asr',total)
+                data=read_packet(speech/f'{n}.asr',total)
                 if not data or data[3]!='ja' or tuple(data[4])!=tuple(limits):return []
                 overlap=data[1 if prior else 2]
             # Old records only have text for the overlap. These boundary
@@ -3624,7 +3950,7 @@ def play(video,track,status,source,base,mode,target='zh',performance='fast',devi
                 if part is not None:
                     next_rows,next_lang=part['rows'],part['lang']
                 else:
-                    data=speech_record(speech/f'{n+1}.asr',total)
+                    data=read_packet(speech/f'{n+1}.asr',total)
                     next_rows,next_lang=(data[0],data[3]) if data else ([],None)
                 if next_rows and next_lang==lang:
                     lines.extend(row[2] for row in next_rows[:5-len(lines)])
@@ -3664,6 +3990,13 @@ def play(video,track,status,source,base,mode,target='zh',performance='fast',devi
             def adjacent(step):
                 return japanese_neighbor(n,part['limits'],step)
             rows,previous,following=proofs.batch(cache,n,index,adjacent if part['lang']=='ja' else None)
+            guards=()
+            if lab and part['lang']=='ja':
+                annotations=read_packet(speech/f'{n}.asr',total)
+                guards=evidence.context_guards(part,annotations)
+                if guards:
+                    previous=evidence.trusted_context(previous,guards,-1,rows[0][0] if rows else None)
+                    following=evidence.trusted_context(following,guards,1,rows[-1][1] if rows else None)
             expected=len(rows)
             review_time=state[0]
             def interrupt():
@@ -3690,14 +4023,35 @@ def play(video,track,status,source,base,mode,target='zh',performance='fast',devi
                 if not any(RAW in row[3] for row in rows):
                     engine=translator_for(True)
                     method=getattr(engine,('prefer_review' if review=='prefer' else 'semantic_review') if semantic else 'proofread',None)
+                    if (method is not None and lab and joint_reading and review=='on'
+                            and part['lang']=='ja' and not terms.strip()):
+                        import intent
+                        basic=method
+                        budget=[2]
+                        def checked(block,lang,past,next_turns,glossary,language,stop):
+                            nonlocal review_cancel
+                            selected,result=basic(block,lang,past,next_turns,glossary,language,stop)
+                            if result!='reviewed':return selected,result
+                            review_cancel=stop
+                            try:
+                                result_text=intent.reread(block,selected,past,next_turns,engine,language,stop,budget)
+                                return result_text,result
+                            finally:review_cancel=None
+                        method=checked
                     if method is None:outcome='unsupported'
                     else:
                         with perf.review_stage():
                             start=late_questions.get(n)
-                            if start is not None and following and start//proofs.size==index:
+                            isolated=lab and (any(evidence.uncertain(r,guards) for r in rows)
+                                or any(evidence.uncertain_gap(guards,p[1],r[0]) for p,r in zip(rows,rows[1:])))
+                            if not isolated and start is not None and following and start//proofs.size==index:
                                 disputed=revisit_questions(engine,rows,previous,following,start%proofs.size,interrupt)
                                 if interrupt():return
-                            values,outcome=method(rows,part['lang'],previous,following,terms,target,interrupt)
+                            if isolated:
+                                values,outcome=evidence.isolated_review(method,rows,part['lang'],previous,
+                                        following,terms,target,interrupt,guards)
+                            else:
+                                values,outcome=method(rows,part['lang'],previous,following,terms,target,interrupt)
                         stats=getattr(engine,'semantic_stats',None) if semantic else None
                         if isinstance(stats,dict):
                             checked=stats.get('independent')
@@ -3732,30 +4086,56 @@ def play(video,track,status,source,base,mode,target='zh',performance='fast',devi
             persist(n,part)
             publish(proofs.note)
 
-        def translate(cues,history,before,after):
+        def translate(cues,history,before,after,guards=()):
             if not cues:return []
             if cancelled():raise Jumped()
             lines=[x[2] for x in cues]
             if target=='original':
                 return [list(x)+[' '.join(x[2].split())] for x in cues]
+            remember=timeline is not None and needs_translation and lang=='ja' and chinese and not guards
             def request():
                 # A long gap can occur inside one 18-second decode. Neither
                 # the dialogue history nor the lookahead may cross this cut.
                 cuts=[0]
-                if lang=='ja' and chinese:
+                if guards and lang=='ja' and chinese:
+                    cuts.extend(i for i,j in evidence.partitions(cues,guards) if i)
+                elif lang=='ja' and chinese:
                     cuts.extend(i for i in range(1,len(cues)) if cues[i][0]-cues[i-1][1]>4)
                 cuts.append(len(cues))
                 result=[]
                 for left,right in zip(cuts,cuts[1:]):
                     if cancelled():raise Jumped()
-                    values=translator.translate(lines[left:right],lang,history if not left else [],
-                        before if not left else '',after if right==len(cues) else '',terms,publish,target)
+                    use_left=not left and not (guards and evidence.uncertain(cues[left],guards))
+                    use_right=right==len(cues) and not (guards and evidence.uncertain(cues[right-1],guards))
+                    plan={}
+                    if lab and joint_reading and lang=='ja':
+                        plan=dict(timing=cues[left:right],events=guards)
+                    past=history if use_left else []
+                    lead,trail=before if use_left else '',after if use_right else ''
+                    def ask():
+                        return translator.translate(lines[left:right],lang,past,lead,trail,terms,publish,target,**plan)
+                    if remember:
+                        # Settings and model are fixed for this play call.
+                        # Never match just on words. Speaker turns, times and
+                        # both sides of the context must agree. Reviews are
+                        # independent and never consult this short-lived map.
+                        token=(slot,tuple(map(tuple,cues[left:right])),tuple(map(tuple,past)),lead,trail)
+                        values=timed_drafts.get(token)
+                        if values is None:
+                            with perf.stage('translation',sum(b-a for a,b,_ in cues[left:right])):
+                                values=ask()
+                                if cancelled():raise Jumped()
+                            if (len(values)==right-left and all(isinstance(v,str) and v.strip() and RAW not in v for v in values)):
+                                if len(timed_drafts)>=8:timed_drafts.pop(next(iter(timed_drafts)))
+                                timed_drafts[token]=tuple(values)
+                    else:
+                        values=ask()
                     if len(values)!=right-left:raise ValueError('字幕条数不匹配')
                     result.extend(values)
                 if cancelled():raise Jumped()
                 if len(result)!=len(cues):raise ValueError('字幕条数不匹配')
                 return result
-            if needs_translation:
+            if needs_translation and not remember:
                 with perf.stage('translation',sum(b-a for a,b,_ in cues)):
                     result=request()
             else:result=request()
@@ -3764,6 +4144,7 @@ def play(video,track,status,source,base,mode,target='zh',performance='fast',devi
         while True:
             state,paused,goal=playback(clock,state)
             if focus_epoch!=state[3]:
+                opening=None
                 focus_epoch=state[3]
                 proofs.running=False
             complete=len(cache)==count
@@ -3773,15 +4154,19 @@ def play(video,track,status,source,base,mode,target='zh',performance='fast',devi
                 if rows:
                     # Rendering an alternate review must not overwrite an
                     # existing transcript, which may have been edited.
-                    if target=='original' or not original.exists():
+                    unreadable_export=not export_allowed(dest,folder)
+                    write_original=not unreadable_export if target=='original' else not os.path.lexists(original)
+                    if write_original:
                         # The translated timeline can group a suspended
                         # topic with its verb. Keep the original export on
                         # the recognizer's untouched time intervals.
                         originals=rows
-                        if joint_reading:
+                        if timeline is not None:
+                            originals=timeline.rows
+                        elif joint_reading:
                             originals=[]
                             for n,part in sorted(cache.items()):
-                                src=speech_record(speech/f'{n}.asr',total)
+                                src=read_packet(speech/f'{n}.asr',total)
                                 if not src or list(src[4])!=list(part['limits']):
                                     # A joined phrase in a translated slot cannot
                                     # stand in for missing original timestamps.
@@ -3789,19 +4174,27 @@ def play(video,track,status,source,base,mode,target='zh',performance='fast',devi
                                     break
                                 originals.extend(src[0])
                         if originals is not None:atomic(original,srt(originals,2))
+                    if unreadable_export:
+                        publish('字幕已生成，保留旧文件，本次未覆盖',True)
+                        return
                     if target!='original':atomic(dest,srt(rows,3))
-                    if proofs.enabled:
-                        try:
-                            atomic(folder/'review.meta',json.dumps(dict(stamp=dest.stat().st_mtime_ns,
-                                   total=proofs.total,fallback=proofs.fallback,changed=proofs.changed,
-                                   semantic_lines=proofs.semantic_lines)))
-                        except OSError:pass  # Statistics are optional once the SRT is safe.
                     misses=sum(RAW in x[3] for x in rows)
+                    if proofs.enabled or lab or misses:
+                        try:
+                            meta=dict(stamp=dest.stat().st_mtime_ns,total=proofs.total,
+                                      fallback=proofs.fallback,changed=proofs.changed,
+                                      semantic_lines=proofs.semantic_lines)
+                            if lab:meta['listen']=evidence.collect(cache)
+                            if lab or misses:meta['srt_hash']=hashlib.sha256(dest.read_bytes()).hexdigest()
+                            if misses:meta['retry_hash']=meta['srt_hash']
+                            atomic(folder/'review.meta',json.dumps(meta))
+                        except OSError:pass  # Statistics are optional once the SRT is safe.
                     publish((f'已保存 · {misses} 句暂用原文，重新加载可重试' if misses else '已保存字幕 · '+language_label),True)
                 else:publish('未识别到对白，请检查音轨',True)
                 return
             current=landing(state[0],count,boundaries)
             ready={**cache,**tails}
+            if timeline is not None:current=timeline.needed(state[0],current,ready,proofs.pending)
             slot=choose_slot(state,count,ready,ahead)
             # Quiet boundaries may fall just to either side of a nominal
             # slot. Resolve them before spending time on a different cue.
@@ -3811,7 +4204,7 @@ def play(video,track,status,source,base,mode,target='zh',performance='fast',devi
                 # Review requires a complete slot. Prioritize this prefix now
                 # so a seek preview cannot leave quality playback waiting.
                 slot=current
-            elif proofs.pending:
+            elif proofs.pending and (timeline is None or current in ready):
                 selected=proofs.choose(state,paused,current,count,ahead,ready,total,complete,goal)
                 if selected is not None:
                     n,batch,_=selected
@@ -3831,7 +4224,7 @@ def play(video,track,status,source,base,mode,target='zh',performance='fast',devi
             idle=False
             partial.clear()
             job=speech/f'{slot}.asr'
-            cached_speech=speech_record(job,total)
+            cached_speech=read_packet(job,total)
             has_record=cached_speech is not None
             if job.exists() and not has_record:publish('识别缓存不完整，正在重新识别本段')
             # A warm first slot must not stall the ASR worker behind the
@@ -3873,11 +4266,35 @@ def play(video,track,status,source,base,mode,target='zh',performance='fast',devi
                 known.add(slot)
                 perf.asr_done=len(known)
             items,before,after,lang,(lo,hi)=data[:5]
-            if joint_reading and lang=='ja':
-                if len(data)==7:
+            if lab and isinstance(data,evidence.FirstCue):
+                # Never enter tails, late review, history or persistent state.
+                # A full record or a new epoch invalidates this transient view.
+                latest,paused,_=playback(clock,state)
+                if (paused or state[3]!=latest[3] or latest[0]>=hi or slot in known
+                        or slot in tails or landing(latest[0],count,boundaries)!=slot):continue
+                state=latest
+                try:
+                    needs_translation=target not in ('original',lang)
+                    if target!='original':translator_for(needs_translation)
+                    glimpse=translate(items,[],before,after)
+                except Jumped:continue
+                latest,paused,_=playback(clock,state)
+                if (not paused and state[3]==latest[3] and latest[0]<hi
+                        and landing(latest[0],count,boundaries)==slot
+                        and glimpse and all(RAW not in v[3] for v in glimpse)):
+                    state=latest
+                    opening=(slot,state[3],dict(limits=[lo,hi],rows=glimpse,lang=lang))
+                    publish('临时字幕 · 正在复听')
+                continue
+            inspect_events=evidence.hints(data) if lab else ()
+            annotations=evidence.for_translation(inspect_events) if lab else ()
+            if timeline is None and joint_reading and lang=='ja':
+                if len(data)>=7 and data[6]:
                     neighbor=japanese_neighbor(slot,(lo,hi),1,'')
                     items=echoed_action(items,hi,after,data[6],neighbor)
-                items=sakura_clauses(items)
+                if annotations:
+                    items=evidence.clauses(items,annotations,sakura_clauses)
+                else:items=sakura_clauses(items)
             # A cold model can spend several seconds in ASR. Prefer the
             # current line, not the clock position before that call. If
             # playback crossed a slot its transcript is already on disk.
@@ -3887,8 +4304,17 @@ def play(video,track,status,source,base,mode,target='zh',performance='fast',devi
             preview=len(data)==5 and pump is not None
             if not preview:boundaries[slot]=(lo,hi)
             focus=landing(state[0],count,boundaries)
+            if timeline is not None:focus=timeline.needed(state[0],focus,ready)
             if slot!=focus and focus not in ready:continue
-            tail=tails.get(slot)
+            # The position decides which temporary translation to show, not
+            # the grouping to commit. A partial ASR result may stay visible,
+            # but cannot provide a suffix for a complete Japanese transcript.
+            # A timed caption can still be visible after its slot has
+            # ended. Commit its whole source slot for either translator,
+            # including under limited lookahead, so review can finish.
+            fixed=not preview and (timeline is not None or (lab and joint_reading and lang=='ja'))
+            staged=tails.get(slot) if fixed else None
+            tail=None if fixed else tails.get(slot)
             later=[]
             if tail:
                 # Only reuse an exact suffix. A seek may have interrupted a
@@ -3909,11 +4335,22 @@ def play(video,track,status,source,base,mode,target='zh',performance='fast',devi
                     now=state[0]
                     active=needs_translation and lo<=now<(first if tail else hi) and slot==focus
                     pivot=next((i for i,x in enumerate(items) if x[1]>now),len(items)) if active else 0
+                    if timeline is not None and needs_translation and slot==focus and now>=hi and not tail:
+                        # Prefer the line visible across a window edge. Its
+                        # cached end is clipped to hi, but it is still on air.
+                        carried=next((i for i,x in enumerate(items) if x[0]<=now<timeline.finish(*x)),None)
+                        if carried is not None:active,pivot=True,carried
                     urgent=pivot>0 or preview or (focus_epoch!=initial_epoch and active)
                     end=min(len(items),pivot+(1 if urgent else 2)) if active else len(items)
                     resume=(interrupted_pair is not None and not (active or preview or tail)
                             and interrupted_pair[:4]==(slot,lo,hi,items))
                     if resume:end=2
+                    if timeline is not None:pivot,end,start=timeline.preview_limits(items,pivot,end,lo)
+                    elif lab:pivot,end,start=evidence.draft_limits(items,pivot,end,lo,annotations)
+                    else:start=lo if not pivot else max(lo,items[pivot-1][1])
+                    def early_part(stop,rows):
+                        if lab:return evidence.live_part(start,stop,rows,lang,annotations)
+                        return {'limits':[start,stop],'rows':rows,'lang':lang}
                     def draft(left,right):
                         nonlocal late_start,pair_context
                         if left==right:return []
@@ -3932,11 +4369,14 @@ def play(video,track,status,source,base,mode,target='zh',performance='fast',devi
                             upcoming+=japanese_neighbor(slot,(lo,hi),1,after)
                         past=[r[:] for r in nearby_turns(past,items[left][0],-1)]
                         future=nearby_turns(upcoming,items[right-1][1],1)
+                        if annotations:
+                            past=evidence.trusted_context(past,annotations,-1,items[left][0])
+                            future=evidence.trusted_context(future,annotations,1,items[right-1][1])
                         context='\n'.join(r[2] for r in future)
                         if joint_reading and left==0 and right==2 and right<len(items):
                             pair_context=(tuple(tuple(r) for r in past),context)
                             if resume and interrupted_pair[4]==pair_context:return interrupted_pair[5]
-                        result=translate(items[left:right],past,'',context)
+                        result=translate(items[left:right],past,'',context,annotations)
                         # Only revisit an uninterrupted, unreviewed group
                         # missing its right neighbour. Keep the first draft
                         # visible and limit extra work to a single short batch.
@@ -3950,15 +4390,46 @@ def play(video,track,status,source,base,mode,target='zh',performance='fast',devi
                                    for r in result[edge-left:]):
                                 late_start=edge
                         return result
+                    keep_preview=False
+                    if fixed:
+                        # Use the opening two cues only at the very beginning.
+                        # Preserve a simultaneous reply and its principal cue.
+                        split=slot==0 and (joint_reading or active)
+                        if timeline is not None and split:
+                            # The first timed preview already includes any
+                            # turn that overlaps its last line. Save the same
+                            # group so a cold open does not decode it twice.
+                            _,head,_=timeline.preview_limits(items,0,min(2,len(items)),lo)
+                        else:
+                            _,head,_=evidence.draft_limits(items,0,min(2,len(items)) if split else len(items),lo,annotations)
+                        keep_preview=staged is not None and staged['limits'][0]<=now<staged['limits'][1]
+                        if active and not keep_preview and (pivot or end!=head):
+                            # Only the landed line gets preliminary work. Do
+                            # not put it in rows, history, the SRT or reviews.
+                            temp=draft(pivot,end)
+                            if cancelled():raise Jumped()
+                            stop=items[end][0] if end<len(items) else hi
+                            if stop>start:
+                                tails.pop(slot,None)
+                                partial[slot]=early_part(stop,temp)
+                                publish('落点字幕已就绪，正在预译后续对白')
+                                keep_preview=True
+                            late_start=pair_context=None
+                        pivot,end,start,urgent=0,head,lo,False
                     rows=draft(pivot,end)
-                    start=lo if not pivot else max(lo,items[pivot-1][1])
                     if end<len(items):
-                        partial[slot]={'limits':[start,items[end][0]],'rows':rows,'lang':lang}
-                        publish('落点字幕已就绪，正在预译后续对白' if urgent else '前两句已就绪，正在预译后续对白')
+                        # Keep canonical translation batches independent of
+                        # seeking. A cut through a pair cannot be advertised
+                        # as ready while the second half is still in flight.
+                        split_pair=timeline is not None and any(r[1]>items[end][0] for r in items[:end])
+                        if not keep_preview and not split_pair:
+                            if fixed:tails.pop(slot,None)
+                            partial[slot]=early_part(items[end][0],rows)
+                            publish('落点字幕已就绪，正在预译后续对白' if urgent else '前两句已就绪，正在预译后续对白')
                         rows+=draft(end,len(items))
                     if pivot or preview:
                         if tail:rows.extend(tail['rows'])
-                        tails[slot]={'limits':[start,hi],'rows':rows,'lang':lang}
+                        tails[slot]=early_part(hi,rows)
                         partial.clear()
                         publish('已优先处理跳转位置，继续向后预译')
                         continue
@@ -3973,11 +4444,15 @@ def play(video,track,status,source,base,mode,target='zh',performance='fast',devi
                 tails[slot]={'limits':[lo,hi],'rows':rows,'lang':lang}
                 publish('已检查跳转位置，继续向后预译')
                 continue
+            if fixed:tails.pop(slot,None)
             if tail:
                 rows.extend(tail['rows'])
                 del tails[slot]
             part={'limits':[lo,hi],'rows':rows,'lang':lang}
+            if lab:part['listen']=evidence.checkpoints(inspect_events)
             if interrupted_pair is not None and interrupted_pair[0]==slot:interrupted_pair=None
+            for token in tuple(timed_drafts):
+                if token[0]==slot:del timed_drafts[token]
             if late_start is not None:late_questions[slot]=late_start
             proofs.register(slot,part)
             persist(slot,part)
@@ -4051,6 +4526,20 @@ def assist_main(base:Path,mode:str):
         except OSError:pass
 
 
+def player_options(base,mode):
+    # The host always selects the data directory. Sharing a verified copy
+    # of the additional models does not change the glossary or output root.
+    choice=os.environ.get('KUMO_JP_PASS','standard')
+    if mode!='duo':return dict(lab_root=base)
+    extra=choice in ('cross','haas')
+    prefer=os.environ.get('KUMO_JP_TEXT')=='1'
+    params=dict(lab_root=base,adaptive=choice=='haas',standard_duo=not extra,
+                prefer_jp_text=prefer,require_jp_text=prefer and os.environ.get('KUMO_REQUIRE_TEXT')=='1')
+    if extra and os.environ.get('KUMO_REUSE_SPEECH')=='1':
+        params['optional_models']=base.parent/'KumoSubtitleLab'/'models'
+    return params
+
+
 if __name__=='__main__':
     if len(sys.argv)==4 and sys.argv[1]=='--gpu-helper':
         assist_main(Path(sys.argv[2]),sys.argv[3])
@@ -4064,7 +4553,8 @@ if __name__=='__main__':
             import ctypes
             if len(targets)>1 and targets[1]=='balanced':
                 ctypes.windll.kernel32.SetPriorityClass(ctypes.windll.kernel32.GetCurrentProcess(),0x4000)
-        play(Path(path),int(track),status,lang,Path(base),mode,*(targets or ["zh"]))
+        params=player_options(Path(base),mode)
+        play(Path(path),int(track),status,lang,Path(base),mode,*(targets or ["zh"]),**params)
     except Exception as e:
         atomic(status.with_suffix('.log'),traceback.format_exc())
         write_state(status,'字幕失败 · '+str(e).split('\n')[0][:100],error=True)

@@ -35,6 +35,32 @@ class Pipeline(unittest.TestCase):
             return Reply(data[start:end+1],206,start,len(data))
         with patch.object(download,'CHUNK',5):self.fetch(opener)
         self.assertEqual(requests,['bytes=3-7','bytes=8-12','bytes=8-12','bytes=13-13'])
+    def test_incomplete_http_200_does_not_loop(self):
+        for declared in (True,False):
+            partial=self.dest.with_name('model.bin.part')
+            partial.write_bytes(self.expected[:3])
+            calls=[]
+            def opener(req,timeout):
+                calls.append(1)
+                if len(calls)>8:self.fail('Unbounded retry')
+                response=Reply(b'ERROR')
+                if not declared:response.headers.clear()
+                return response
+            with self.assertRaises(OSError):self.fetch(opener)
+            self.assertEqual(len(calls),8)
+            self.assertFalse(self.dest.exists())
+            if declared:self.assertEqual(partial.read_bytes(),self.expected[:3])
+    def test_unsatisfiable_loop_is_bounded(self):
+        from urllib.error import HTTPError
+        calls=[]
+        def opener(req,timeout):
+            calls.append(1)
+            if len(calls)>16:self.fail('Unbounded retries after 416')
+            if req.get_header('Range').startswith('bytes=0-'):
+                return Reply(self.expected[:3],206,0,len(self.expected))
+            raise HTTPError(req.full_url,416,'Invalid range',{},None)
+        with self.assertRaises(OSError):self.fetch(opener)
+        self.assertEqual(len(calls),16)
     def test_server_ignores_range(self):
         self.dest.with_name('model.bin.part').write_bytes(b'xyz')
         self.fetch(lambda *a,**k:Reply(self.expected))

@@ -1,0 +1,37 @@
+Kumo Desktop 2.4.0 · Windows x64
+发布验证 / Release verification
+2026-12-22 UTC
+
+范围
+
+本次发布整合日语复听、现成日文稿、原文与译文对照、跳转预读和上下文审校。验证覆盖升级、文件一致性、字幕时间、缓存、用户设置和故障恢复。下面的断言数量不能换算成识别准确率或翻译分数。
+
+· 干净的源码副本重新构建出字节完全一致的 Kumo.exe。主程序为 Windows x64，程序集版本 2.4.0.0，包含更新入口和 29 份与源码逐一比对过的程序资源。
+· 637 项 Python 回归测试通过。包含合成音频、内封文字轨、外挂日文 SRT、模拟模型、缓存和跳转案例。没有把模拟译文当作模型质量测试。
+· C# 覆盖 5,655 项听写和时间检查、315 项时钟与缓冲检查、283 项界面偏好与语言代码检查、207 项状态文字与设备检查，以及 64 项播放器语言和设置检查。另覆盖旧版偏好、模型组合、GPU 选项、错误回退和存储清理。
+· 从已发布的 2.3.8 安装包读取旧更新器，验证新签名并在临时目录实际应用。9 个文件均与新版本一致。手动升级包内的签名内容与内置更新用的文件逐字节一致。
+· 运行 2.1、2.2.13 和 2.3.0 至 2.3.8 的手动升级测试。运行 2.3.2 至 2.3.8 的应用内更新窗口测试，覆盖目标位置不可写、保留旧版、重试、关闭两个播放器窗口、完成提示和偏好保留。预置经过签名的待安装包以便重复测试安装步骤。旧更新器的完成提示会简写成 2.4。
+· 用 7-Zip 解包 NSIS 安装程序，共比对 4,552 个有效载荷文件，包含播放器配置模板与可选的 VC++ 安装程序。静默安装到空目录后，逐项核对全部 4,550 个程序文件、配置模板和卸载器。系统安装记录显示 2.4.0。卸载测试后，74 个模拟用户数据文件与卸载前完全一致。
+· 播放窗口失去焦点、普通全屏切换、切回窗口、设置面板保持可见、中英文界面切换、模型选项与字幕存储均做了界面测试。实际安装的 Windows Python 和升级后的助手读入了测试视频的三句日文 SRT。全部起止时间与原稿一致，未安装复听模型。核对窗口可显示原句，点击回听可返回播放器。
+· 额外检查了同一时间两句手改后的错配、手改原稿跨版本重开、丢失听写模型、重复读取大文件、翻译模型单独导入、下载长度异常和重复 416 错误。仅凭人声线索不会补写对白。
+
+已知范围
+
+本轮在 Linux、Mono 和隔离的 Wine 10 兼容环境进行。32 位 NSIS 引导程序使用用户态 x86 仿真，安装的 Kumo 和 MPC-HC 为 x64。测试使用了虚拟显示，部分测试需接受 Wine 的渲染器兼容提示。未在原生 Windows、物理 NVIDIA 显卡或真实家庭音响环境做性能与音质测试。没有重新评估所有真实片源上的翻译质量。音乐、多人同时说话、轻声及省略主语仍可能造成漏听或误译。正式版不保证零延迟。安装包和手动升级程序均未使用 Windows Authenticode 签名。更新数据使用 Kumo 的发布签名。
+
+English
+
+Scope and environment
+- Linux cross-build with Mono, .NET Framework 4.8 references and NSIS. Wine 10 and a virtual display were used for Windows integration checks. The NSIS bootstrapper ran under user-mode x86 emulation. The installed player and companion are x64. A Wine renderer compatibility prompt was dismissed during playback tests.
+- A clean source export produced a byte-identical Kumo.exe. The installed assembly is 2.4.0.0 with an STA entry point, update UI and 29 resources checked against the source files.
+- 637 Python tests passed. Synthetic audio, generated text tracks, cached subtitles and mocked models exercise behavior without treating a scripted translation as a quality score.
+- C# checks included 5,655 listening and timing assertions, 315 playback clock and buffer assertions, 283 language and preference checks, 207 status/diagnostic checks and 64 MPC-HC locale and profile checks. Additional tests cover device routing, model readiness, fallback and cache cleanup.
+- The 2.3.8 binary accepted and applied the signed 2.4.0 payload. All nine patched files were byte-identical to staging. Standalone upgrades covered 2.1, 2.2.13 and every release from 2.3.0 through 2.3.8. In-app confirmation, two-player shutdown, failed destination, retry, completion and preserved preferences were exercised from 2.3.2 through 2.3.8. The UI tests use a signed pending payload. Older clients abbreviate this version as 2.4.
+- Extracted and SHA-256 checked all 4,552 installer payload files, including the INI seed and optional VC++ runtime installer. A silent NSIS installation into an empty directory matched all 4,550 staged program files. The uninstaller and initial player profile were present. The installation record showed 2.4.0. Removing the test installation preserved all 74 files in the test user profile byte for byte.
+- Checked focus changes, borderless fullscreen and return, Chinese and English UI, six speech modes, model import options and storage. The actual upgraded Windows worker read three timed Japanese lines without speech models. Cue times, SRT export, the Check audio dialog and replay were verified.
+- The rendering tests issued 2,480 surface updates with 1,860 redraws. Readback from the real assembly covered 310 visible samples, ten deliberate gaps and 640 pixel-buffer reads. This measures prepared frames and does not measure a physical monitor.
+- Regressions include same-time subtitle edits, old hand-edited original files, switching speech modes on the same text source, translator-only verification, mismatched HTTP lengths and repeated 416 responses.
+
+No native Windows hardware or NVIDIA GPU benchmark was performed. These results do not quantify speech recognition accuracy, translation quality, audio fidelity or end-to-end latency. Music, overlapping speech and implicit subjects can still cause errors. No Windows Authenticode signature is provided. The in-app payload is signed and verified by Kumo.
+
+Build and test instructions are in BUILDING.md. Distribution file hashes are in Kumo-2.4.0-checksums.txt.

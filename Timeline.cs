@@ -80,6 +80,19 @@ public class Snapshot {
     public bool error {get;set;}
     public object[][] rows {get;set;}
     public double[][] ranges {get;set;}
+    public double[][] listen {get;set;}
+    public string listen_key {get;set;}
+    public double subtitle_duration {get;set;}
+    public string jp_text {get;set;}
+    public int jp_read {get;set;}
+    public string[] jp_lines {get;set;}
+    public bool HasJapaneseTrack{get{return jp_text=="external"||jp_text=="embedded";}}
+    public string JapaneseLine(int row){
+        if(!HasJapaneseTrack||jp_lines==null||rows==null||jp_lines.Length!=rows.Length||
+           row<0||row>=jp_lines.Length)return null;
+        string value=jp_lines[row];
+        return String.IsNullOrWhiteSpace(value)||value.Length>360?null:value;
+    }
     public double[][] reviewed_ranges {get;set;}
     public int review_total {get;set;}
     public int review_done {get;set;}
@@ -110,8 +123,17 @@ public class Snapshot {
         int i=LastStarted(MediaClock.Shift(t,delay));
         return i<0?-1:Math.Max(0,MediaClock.Shift(Start(rows[i]),-delay));
     }
+    // MPC and the demuxer can report slightly different ends. A partial
+    // seek can finish the final slot without processing the whole movie.
+    internal double EffectiveDuration(double duration){
+        if(subtitle_duration>0&&!Double.IsInfinity(subtitle_duration))
+            return duration>0?Math.Min(duration,subtitle_duration):subtitle_duration;
+        return duration;
+    }
     public bool Prepared(double t,int goal,double duration,bool reviewed=false){
         if(done||error)return true;
+        duration=EffectiveDuration(duration);
+        if(duration>0&&t>=duration)return true;
         double ahead=Ahead(t,reviewed);
         return ahead>0&&ahead+.01>=(duration>0?Math.Min(goal,Math.Max(0,duration-t)):goal);
     }
@@ -135,22 +157,84 @@ public class Snapshot {
     }
     object[][] indexedRows;
     double[] maxEnds;
+    void IndexEnds(){
+        if(indexedRows==rows)return;
+        maxEnds=new double[rows.Length];
+        for(int j=0;j<rows.Length;j++)maxEnds[j]=Math.Max(j==0?0:maxEnds[j-1],End(rows[j]));
+        indexedRows=rows;
+    }
+    object[] EarlierAt(int index,double t){
+        if(index<1)return null;
+        if(t<End(rows[index-1]))return rows[index-1];
+        IndexEnds();
+        for(int j=index-2;j>=0&&maxEnds[j]>t;j--)if(t<End(rows[j]))return rows[j];
+        return null;
+    }
+    public string TextForFlag(double[] point){
+        if(point==null||point.Length!=3||!(point[0]<point[1]))return "";
+        if(point[2]==8){
+            for(int i=LastStarted(point[0]+.002);i>=0&&Start(rows[i])>point[0]-.002;i--){
+                if(Matches(rows[i],point))return rows[i][2] as string??"";
+            }
+        }
+        return At((point[0]+point[1])*.5);
+    }
+    // The selected Japanese text track can also contain simultaneous lines.
+    // Ordinary edited audio-mode SRT files retain latest-cue behaviour.
+    static bool Matches(object[] item,double[] hit) {
+        return Math.Abs(hit[0]-Start(item))<.002&&Math.Abs(hit[1]-End(item))<.002;
+    }
+    object[] WithReply(int i,double t) {
+        var item=rows[i];
+        bool timed=jp_text=="embedded"||jp_text=="external";
+        if(i==0||(!timed&&(listen==null||listen.Length==0)))return item;
+        // Several short replies can follow one another under a single
+        // long line. The immediately previous reply may already be over.
+        var prior=EarlierAt(i,t);
+        if(prior==null)return item;
+        // Only show two lines during the intersection. A response may
+        // extend beyond the main turn or even start slightly before it.
+        double at=Start(item),until=Math.Min(End(prior),End(item));
+        if(t>=until||at>=until)return item;
+        if(timed){
+            var a=prior[2] as string;
+            var b=item[2] as string;
+            if(String.IsNullOrWhiteSpace(a)||String.IsNullOrWhiteSpace(b)||a.Trim()==b.Trim())return item;
+            return new object[]{at,until,a.Trim()+"\n"+b.Trim()};
+        }
+        bool priorIsReply=false,currentIsReply=false;
+        foreach(var hit in listen){
+            if(hit==null||hit.Length!=3||hit[2]!=8d)continue;
+            if(Matches(prior,hit))priorIsReply=true;
+            if(Matches(item,hit))currentIsReply=true;
+        }
+        // Ambiguous or unmarked overlap retains normal SRT semantics.
+        if(priorIsReply==currentIsReply)return item;
+        string lead=(priorIsReply?item:prior)[2] as string;
+        string reply=(priorIsReply?prior:item)[2] as string;
+        if(String.IsNullOrWhiteSpace(lead)||String.IsNullOrWhiteSpace(reply))return item;
+        string pair=lead.Trim()==reply.Trim()?lead.Trim():"— "+lead.Trim()+"\n— "+reply.Trim();
+        return new object[]{at,until,pair};
+    }
     internal object[] CueAt(double t,double entered=Double.PositiveInfinity){
         int i=LastStarted(t);
         if(i<0)return null;
         var latest=rows[i];
-        if(t<End(latest))return latest;
+        if(t<End(latest))return WithReply(i,t);
         // An edited SRT may have a brief reply inside a longer line.
         // Only scan backwards when an earlier cue can still be active.
         if(i>0){
-            if(indexedRows!=rows){
-                maxEnds=new double[rows.Length];
-                for(int j=0;j<rows.Length;j++)maxEnds[j]=Math.Max(j==0?0:maxEnds[j-1],End(rows[j]));
-                indexedRows=rows;
-            }
-            for(int j=i-1;j>=0&&maxEnds[j]>t;j--)if(t<End(rows[j]))return rows[j];
+            var earlier=EarlierAt(i,t);
+            if(earlier!=null)return earlier;
+            IndexEnds();
             if(maxEnds[i-1]>End(latest))return null;
         }
+        if(jp_text=="embedded"||jp_text=="external")return null;
+        // A marked interjection has a bounded audio interval of its own.
+        // The generic reading grace period must not extend it into a new turn.
+        if(listen!=null&&t<Start(latest)+.55)
+            foreach(var hit in listen)
+                if(hit!=null&&hit.Length==3&&hit[2]==8d&&Matches(latest,hit))return null;
         // Only the overlay can bridge a short cue missed between clock ticks.
         // Never resurrect a cue which had already ended at the last seek.
         return entered<End(latest)&&t<Math.Round(Start(latest)+.55,3)?latest:null;
@@ -174,6 +258,11 @@ public sealed class CaptionLatch {
         var row=snap.CueAt(t,entered);
         double next=row==null?-1:Convert.ToDouble(row[0],CultureInfo.InvariantCulture);
         double stop=row==null?-1:Convert.ToDouble(row[1],CultureInfo.InvariantCulture);
+        // A reply can arrive after the first line, with the same start.
+        // Permit this addition while keeping ordinary rewording stable.
+        if(canDisplay&&row!=null&&next==start&&text.IndexOf('\n')<0&&
+           (snap.HasJapaneseTrack||snap.listen!=null)&&((row[2] as string)??"").IndexOf('\n')>=0)
+            text="";
         if(text!=""&&start<=t&&((t<end&&next<=start)||(next==start&&stop==end)))return text;
         text="";
         if(!canDisplay||row==null)return "";
@@ -218,6 +307,7 @@ public class BufferControl {
     public uint Update(bool playing,Snapshot snap,double t,double duration,bool wait,int goal,bool quality,int now){
         if(retryResume)return 0;
         Enabled=(wait||quality)&&!snap.error&&!snap.done;
+        duration=snap.EffectiveDuration(duration);
         bool beyondEnd=duration>0&&t>=duration;
         bool available=beyondEnd||snap.Buffered(t,quality);
         if(!available)Filling=true;

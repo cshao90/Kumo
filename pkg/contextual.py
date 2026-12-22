@@ -1,5 +1,5 @@
 """Local, seek-cancellable context translation. No external endpoint."""
-import atexit,json,os,re,secrets,socket,subprocess,time,threading,urllib.request,urllib.error
+import atexit,sys,json,os,re,secrets,socket,subprocess,time,threading,urllib.request,urllib.error
 import unicodedata
 from pathlib import Path
 from http.client import HTTPException,IncompleteRead,HTTPConnection
@@ -592,10 +592,14 @@ def sakura_request(material,keys):
                 and len(context)>=2 and len(keys)<=4 and not material.get('指定译名')
                 and re.fullmatch(r'(?:こっち|そっち|あっち|こちら|そちら|あちら|ここ|そこ|あそこ)[はも]?[?？]',turns[0])):
             previous=[clean(v)[-60:] for v in context[-2:] if v.strip()]
+        forward=[following] if following and following!=turns[-1] else []
+        if not review and material.get('联读') and not material.get('前文') and not material.get('指定译名'):
+            from discourse import halos
+            previous,forward=halos(turns,[clean(s) for s in context],[clean(s) for s in after.splitlines()])
         if previous:
             turns=previous+turns
             indices=[i+len(previous) for i in indices]
-        if following and following!=turns[-1]:turns.append(following)
+        turns.extend(forward)
     if not all(turns):raise CutOff({})
     if not review and material.get('风格')=='natural' and not material.get('指定译名'):
         turns=_sakura_frequency(turns)
@@ -2474,11 +2478,25 @@ class Translator:
         atexit.register(self.close)
 
     def close(self):
-        if self.server is not None:
-            if self.server.poll() is None:self.server.kill()
-            self.server.wait()
-            self.server=None
+        # The session may be unwinding before the backend was created.
+        # Releasing it must not obscure an earlier failure or a valid result.
+        server=getattr(self,'server',None)
+        if server is not None:
+            if server.poll() is None:server.kill()
+            server.wait()
+        self.server=None
         self.cuda_active=False
+
+    def dispose(self):
+        # close() alone is also used temporarily while swapping models.
+        # At the end of a playback session this translator cannot restart.
+        # Release the atexit reference so it cannot retain a full session.
+        self._retired=True
+        self.close()
+        atexit.unregister(self.close)
+        self.cancel=lambda:True
+        self.performance=None
+        self.cuda=None
 
     def use_cpu(self,reason='翻译连接中断'):
         self.close()
@@ -2488,6 +2506,7 @@ class Translator:
             self.performance.set_translation_device('CPU 翻译（GPU 回退）')
 
     def start(self):
+        if getattr(self,'_retired',False):raise Jumped()
         if self.server and self.server.poll() is None:return
         if self.cuda_active:self.use_cpu('翻译进程意外退出')
         if self.cuda is not None:
@@ -2521,7 +2540,12 @@ class Translator:
             port=sock.getsockname()[1]
         self.url=f'http://127.0.0.1:{port}'
         self.key=secrets.token_hex(24)
-        exe=cuda[0] if cuda else ROOT/'llama'/'llama-server.exe' if os.name=='nt' else ROOT.parent/'build/linux/llama-server'
+        # Scripts are embedded in Kumo.exe and unpacked in a versioned directory.
+        # The CPU translation engine lives next to the packaged interpreter.
+        runtime=ROOT
+        if os.name=='nt' and Path(sys.executable).parent.name.lower()=='py':
+            runtime=Path(sys.executable).resolve().parent.parent
+        exe=cuda[0] if cuda else runtime/'llama'/'llama-server.exe' if os.name=='nt' else ROOT.parent/'build/linux/llama-server'
         args=[str(exe),'-m',str(self.folder/(SAKURA_FILE if self.mt=="sakura" else MT_FILE)),'-t',str(self.threads),'-tb',str(self.threads),
               '-c','4096','-np','1','--no-webui','--offline','--host','127.0.0.1','--port',str(port),
               '--api-key',self.key,'--threads-http','2','-b','1024' if cuda else '256','-ub','512' if cuda else '128','--cache-ram','64','--poll','0']
@@ -2619,6 +2643,10 @@ class Translator:
         sakura=self.mt=='sakura'
         if sakura:
             body,count,indices=sakura_request(material,keys)
+            # An interrupted or preview call can leave a different prompt
+            # prefix at the head of the single llama.cpp slot. Recompute the
+            # request for quality-first reads, independently of play order.
+            if getattr(self,'fresh_sakura',False) is True:body['cache_prompt']=False
             source=material.get('待译') or material['原句']
             limits={line:max(48,len(source[k])*3+12) for k,line in indices.items()}
             current=0
@@ -2948,7 +2976,7 @@ class Translator:
         except (OSError,HTTPException,RuntimeError,ValueError,KeyError,IndexError,TypeError):
             return old,'fallback'
 
-    def translate(self,lines,lang,history,before,after,terms='',report=None,target='zh'):
+    def translate(self,lines,lang,history,before,after,terms='',report=None,target='zh',*,timing=None,events=()):
         if not lines:return []
         name=target_name(target)
         chinese=target in ('zh','zh-Hant')
@@ -2977,9 +3005,17 @@ class Translator:
             review="あなたは日本語の字幕翻訳者です。原文のセリフを一つずつ、かなと漢字を使った自然な日本語に訳してください。翻訳だけを出力してください。"
         # Keep the untouched source in the player's original track.
         lines=[x if repetition_count(x)==4 else shorten_loop(x) for x in lines]
+        joint=timing is not None and source_context and self.mt=='sakura' and self.style=='natural'
+        if joint:
+            from discourse import batches, protect_reaction
+            if len(timing)!=len(lines):raise ValueError('字幕时间与原文数量不匹配')
+            plan=batches(timing,events)
+        else:
+            plan=((i,min(i+8,len(lines))) for i in range(0,len(lines),8))
         result=[]
-        for start in range(0,len(lines),8):
-            batch=lines[start:start+8]
+        for start,stop in plan:
+            if joint and getattr(self,'cancel',lambda:False)():raise Jumped()
+            batch=lines[start:stop]
             batch_output=[japanese_greeting(v,target) if source_context else None for v in batch]
             positions=[i for i,value in enumerate(batch_output) if value is None]
             if not positions:
@@ -2989,7 +3025,7 @@ class Translator:
             prior=[[row[2],row[3]] for row in history[-6:]]+list(zip(lines[:start],result))
             material={'原文语言':TARGETS.get(lang,lang),'目标语言':name,'上文与译名':[[x[:75],y[:65]] for x,y in prior[-5:]],
                       '前文':before[-150:] if not start else '',
-                      '下文线索':' '.join((lines[start+8:start+13]+after.splitlines())[:5]).strip()[:240],
+                      '下文线索':' '.join((lines[stop:stop+5]+after.splitlines())[:5]).strip()[:240],
                       '待译':mapping}
             if source_context:
                 del material['上文与译名']
@@ -3004,9 +3040,10 @@ class Translator:
                 evidence=' '.join([*material['上文原句'],material['前文'],*batch,material['下文线索']])
             if terms.strip():material['指定译名']=terms[:400]
             if self.mt=='sakura':
-                material['下文线索']='\n'.join((lines[start+8:start+13]+after.splitlines())[:5]).strip()[:240]
+                material['下文线索']='\n'.join((lines[stop:stop+5]+after.splitlines())[:5]).strip()[:240]
                 material['风格']=self.style
                 material['位置']={k:pos for k,pos in zip(mapping,positions)}
+                if joint and not terms.strip():material['联读']=True
             if report:report(('SakuraLLM 7B' if self.mt=='sakura' else 'Hy-MT3-7B')+' · '+lang+' → '+name)
             try:
                 obj=self.ask(prompt,material,list(mapping))
@@ -3165,6 +3202,8 @@ class Translator:
                                 right=(batch[i+1:]+material['下文线索'].splitlines())[:3]
                                 value=_sakura_answer_adverb(mapping[k],value,left,right)
                                 value=_sakura_refusal(mapping[k],value,left,right)
+                if joint and not terms.strip() and RAW not in value:
+                    value=protect_reaction(mapping[k],value,spoken=getattr(self,'spoken_reactions',False))
                 batch_output[i]=normalize(value) if chinese and hasattr(self,"converter") and RAW not in value else value
             result.extend(batch_output)
         if source_context and not terms.strip():reconcile_corrections(lines,result)

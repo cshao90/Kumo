@@ -26,6 +26,9 @@ sealed class SubtitlePanel:Form {
     readonly Label performance=new Label(),recognition=new Label(),buffer=new Label();
     readonly CheckBox fast=new CheckBox();
     readonly Button replay=new Button();
+    readonly Button listen=new Button();
+    readonly CheckBox textTrack=new CheckBox{Name="preferJapaneseText"};
+    readonly Button textOnly=new Button{Name="installTranslatorOnly"};
     readonly ComboBox device=new ComboBox{DropDownStyle=ComboBoxStyle.DropDownList};
     static readonly string[] Modes=Host.DeviceModes;
     readonly Button gpuInstall=new Button();
@@ -40,7 +43,7 @@ sealed class SubtitlePanel:Form {
     internal SubtitlePanel(Host h,Icon icon){
         host=h;Icon=icon;
         Font=new Font("Microsoft YaHei UI",9f);
-        ClientSize=new Size(510,709);
+        ClientSize=new Size(510,736);
         FormBorderStyle=FormBorderStyle.FixedDialog;
         MaximizeBox=false;StartPosition=FormStartPosition.CenterScreen;DoubleBuffered=true;
         Controls.Add(body);Controls.Add(header);
@@ -79,8 +82,8 @@ sealed class SubtitlePanel:Form {
         var voiceLabel=new Label{Left=13,Top=24,Width=81,Height=23};
         Bind(voiceLabel,"语音识别","Speech");box.Controls.Add(voiceLabel);
         speech.SetBounds(96,20,360,27);speech.DropDownWidth=420;
-        Choices(speech,new[]{"Whisper Large v3 Turbo（多语种 · 1.62 GB）","Whisper Small（多语种 · 0.49 GB）","Anime Whisper（仅日语 · 0.77 GB）","日语增强 · Turbo + SenseVoice（1.86 GB）"},
-            new[]{"Whisper Large v3 Turbo (multilingual, 1.62 GB)","Whisper Small (multilingual, 0.49 GB)","Anime Whisper (Japanese only, 0.77 GB)","Japanese Enhanced · Turbo + SenseVoice (1.86 GB)"});
+        Choices(speech,new[]{"Whisper Large v3 Turbo（多语种）","Whisper Small（多语种）","Anime Whisper（仅日语）","日语增强 · Turbo + SenseVoice","日语增强 · 多模型复听","日语增强 · 自适应复听 + Haas"},
+            new[]{"Whisper Large v3 Turbo (multilingual)","Whisper Small (multilingual)","Anime Whisper (Japanese only)","Japanese Enhanced · Turbo + SenseVoice","Japanese Enhanced · Cross-check","Japanese Enhanced · Adaptive + Haas"});
         box.Controls.Add(speech);
         var translationLabel=new Label{Left=13,Top=55,Width=81,Height=23};
         Bind(translationLabel,"字幕翻译","Translation");box.Controls.Add(translationLabel);
@@ -141,7 +144,8 @@ sealed class SubtitlePanel:Form {
         full.CheckedChanged+=(s,e)=>{if(!syncing)host.Whole=full.Checked;};
         fast.CheckedChanged+=(s,e)=>{if(!syncing)host.Fast=fast.Checked;};
 
-        Place(new Label{Text="Kumo 2.3.8"},20,591,125,23);
+        AddButton(listen,"听写核对","Check audio",20,583,165);
+        listen.Click+=(s,e)=>host.OpenListening(this);
         var storage=new Button();AddButton(storage,"字幕存储…","Storage…",194,583,126);
         storage.Click+=(s,e)=>{try{SubtitleStorage.Show(host,this);}catch(Exception ex){MessageBox.Show(this,ex.Message,Ui.T("字幕存储","Subtitle storage"));}};
         var update=new Button();AddButton(update,"检查更新…","Check for updates…",329,583,161);
@@ -150,19 +154,44 @@ sealed class SubtitlePanel:Form {
         download.Click+=(s,e)=>{if(host.Downloading)host.StopDownload();else host.Install(null);};
         AddButton(import,"导入模型…","Import models…",194,620,126);
         import.Click+=(s,e)=>{
-            string description=ImportDescription(host.SpeechMode,host.TranslationMode,host.SpeechOnly,Ui.English);
+            bool justTranslator=false;
+            if(host.SpeechMode=="duo"&&host.PreferText&&!host.SpeechOnly){
+                var choice=MessageBox.Show(this,Ui.T(
+                    "只导入翻译模型吗？\n\n选择「是」可直接翻译现成日文稿。选择「否」会同时导入语音识别模型。",
+                    "Import only the translator?\n\nChoose Yes for an existing Japanese text track, or No to include speech models."),
+                    Ui.T("导入模型","Import models"),MessageBoxButtons.YesNoCancel,MessageBoxIcon.Question);
+                if(choice==DialogResult.Cancel)return;
+                justTranslator=choice==DialogResult.Yes;
+            }
+            string description=ImportDescription(host.SpeechMode,host.TranslationMode,host.SpeechOnly,Ui.English,host.Listening,justTranslator);
             using(var dlg=new FolderBrowserDialog{Description=description}){
-                if(dlg.ShowDialog(this)==DialogResult.OK)host.Install(dlg.SelectedPath);
+                if(dlg.ShowDialog(this)==DialogResult.OK)host.Install(dlg.SelectedPath,justTranslator);
             }
         };
         Button hide=new Button();AddButton(hide,"返回播放器","Back to player",329,620,161);hide.Click+=(s,e)=>ReturnToPlayer();
+        foreach(Control c in body.Controls)if(c.Top>=497)c.Top+=27;
+        textTrack.SetBounds(22,497,305,25);body.Controls.Add(textTrack);
+        Bind(textTrack,"优先使用现成日文字幕（仅日语增强）","Prefer Japanese text tracks");
+        textOnly.SetBounds(329,496,161,27);body.Controls.Add(textOnly);
+        Bind(textOnly,"仅下载翻译","Translator only");
+        textOnly.Click+=(s,e)=>{if(!syncing)host.Install(null,true);};
+        textTrack.CheckedChanged+=(s,e)=>{if(!syncing){host.PreferText=textTrack.Checked;SyncModels();}};
         FormClosing+=(s,e)=>{if(e.CloseReason==CloseReason.UserClosing){e.Cancel=true;ReturnToPlayer();}};
         ApplyLanguage();
         AutoScaleDimensions=new SizeF(96F,96F);AutoScaleMode=AutoScaleMode.Dpi;
     }
 
-    internal static string ImportDescription(string speech,string translation,bool original,bool english){
+    internal static string ImportDescription(string speech,string translation,bool original,bool english,JapanesePass pass=JapanesePass.Standard,bool justTranslator=false){
         string file=original?"":Host.TranslationFile(translation);
+        if(justTranslator&&!original&&speech=="duo"){
+            if(translation=="sakura")file+=(english?" or ":" 或 ")+"sakura-7b-qwen2.5-v1.0-iq4xs.gguf";
+            return english?"Select the folder containing "+file+".":"请选择包含 "+file+" 的文件夹。";
+        }
+        if(speech=="duo"&&pass!=JapanesePass.Standard){
+            bool adaptive=pass==JapanesePass.Adaptive;
+            if(english)return "Select the folder containing turbo, sense, reazon and turns"+(adaptive?", haas":"")+(original?"":" and "+file)+".";
+            return "请选择包含 turbo、sense、reazon、turns"+(adaptive?"、haas":"")+" 子目录"+(original?"":"以及 "+file)+" 的文件夹。";
+        }
         if(english){
             string folders=speech=="duo"?"the turbo and sense subfolders":"the "+speech+" subfolder";
             return "Select the folder containing "+folders+(original?"":" and "+file)+".";
@@ -195,7 +224,7 @@ sealed class SubtitlePanel:Form {
         syncing=true;
         SuspendLayout();body.SuspendLayout();header.SuspendLayout();
         try{
-            Text=Ui.T("Kumo  ·  本地多语字幕","Kumo  ·  Local subtitles");
+            Text=Ui.T("Kumo 2.4.0  ·  本地多语字幕","Kumo 2.4.0  ·  Local subtitles");
             language.AccessibleName=Ui.T("界面语言","Interface language");
             language.SelectedIndex=Ui.English?1:0;
             foreach(var update in localize)update();
@@ -208,6 +237,8 @@ sealed class SubtitlePanel:Form {
             policy.AccessibleName=Ui.T("审校等待方式","Playback during review");
             device.AccessibleName=Ui.T("字幕设备","Processing device");
             goal.AccessibleName=Ui.T("缓冲时长","Buffer length");
+            tip.SetToolTip(textTrack,Ui.T("仅日语增强。检查 .ja.srt、.jpn.srt 和内封日语文字。装好语音模型后找不到日文稿就改用音轨。","Japanese Enhanced only. Look for Japanese SRT or embedded text. Audio fallback requires speech models."));
+            tip.SetToolTip(textOnly,Ui.T("仅安装所选翻译模型，不下载听写模型。使用已有日文字幕翻译。","Download the selected translator for Japanese text, without speech models."));
             tip.SetToolTip(review,Ui.T(
                 "重点审校只检查可疑句。语义审校采取保守策略，结合前后文核对人物关系和语意。\n复译优先更倾向于采用结合上下文的复译，可能误改正确的初译。\n两种实验模式均使用当前翻译模型，可能更耗时。仅适用于日语译成简体或繁体中文，其他语言译成中文时沿用普通审校。",
                 "Targeted review checks uncertain lines. Context review checks meaning and who is speaking.\nRetranslate favors a second translation and can change a correct line.\nBoth beta modes use the current model and may take longer. They apply to Japanese speech\nwith Chinese subtitles. Other sources use targeted review when translating into Chinese."));
@@ -270,24 +301,33 @@ sealed class SubtitlePanel:Form {
     static void Select(ComboBox control,int index){if(!control.DroppedDown&&control.SelectedIndex!=index)control.SelectedIndex=index;}
     void ChangeModels(){
         if(syncing||speech.SelectedIndex<0||translation.SelectedIndex<0)return;
-        host.SetModels(Host.SpeechModels[speech.SelectedIndex],Host.Translators[translation.SelectedIndex]);
+        int extra=speech.SelectedIndex-Host.SpeechModels.Length;
+        JapanesePass pass=extra==1?JapanesePass.Adaptive:extra==0?JapanesePass.CrossCheck:JapanesePass.Standard;
+        host.SetModels(extra>=0?"duo":Host.SpeechModels[speech.SelectedIndex],Host.Translators[translation.SelectedIndex],pass);
         SyncModels();
     }
     void SyncModels(){
         syncing=true;
         try{
             Select(source,host.SourceIndex);
-            Select(speech,Array.IndexOf(Host.SpeechModels,host.SpeechMode));
+            Select(speech,host.Adaptive?Host.SpeechModels.Length+1:host.Listening==JapanesePass.CrossCheck?Host.SpeechModels.Length:Array.IndexOf(Host.SpeechModels,host.SpeechMode));
             Select(translation,Array.IndexOf(Host.Translators,host.TranslationMode));
+            SetChecked(textTrack,host.PreferText);
+            bool textAvailable=!host.Downloading&&!host.GpuDownloading&&host.SpeechMode=="duo";
+            SetEnabled(textTrack,textAvailable);
+            SetEnabled(textOnly,textAvailable&&host.PreferText&&!host.SpeechOnly);
             SetText(modelHint,host.ModelHint);
         }finally{syncing=false;}
     }
     public void UpdateDisplay(string file,string text,int percent,bool ready,bool busy){
         SetText(title,file==""?Ui.T("打开本地视频后自动识别对白","Open a video to start subtitling"):Path.GetFileName(file));
         SetText(status,text);
+        int points=host.ListeningCount;
+        SetText(listen,Ui.T("听写核对","Check audio")+(points>0?" ("+points+")":"…"));
         int value=Math.Max(0,Math.Min(100,percent));
         if(progress.Value!=value)progress.Value=value;
         SetText(download,busy?Ui.T("停止并保留进度","Pause download"):
+            host.TextAlone?Ui.T("下载语音模型","Get speech models"):
             ready?Ui.T("检查或修复模型","Check or repair models"):Ui.T("下载或继续下载","Download or resume"));
         bool modelOptions=!busy&&!host.GpuDownloading;
         SetEnabled(speech,modelOptions);SetEnabled(translation,modelOptions);SetEnabled(import,modelOptions);

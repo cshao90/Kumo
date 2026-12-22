@@ -1,10 +1,10 @@
-# Building Kumo Desktop 2.3.8 on Windows 10/11 x64
+# Building Kumo Desktop 2.4.0 on Windows 10/11 x64
 
 This repository contains source code for the Kumo caption companion and its packaging tools. It does not bundle the MPC-HC player, embedded Python, llama.cpp binaries, model weights, signing secrets or a standalone installer. Kumo-specific code is licensed under [GPLv3](COPYING.txt).
 
 The upstream [MPC-HC 2.8.6 source](https://github.com/clsid2/mpc-hc/tree/2.8.6) and third-party components have separate licenses. If distributing a binary, include the license notices and supply the corresponding source for the exact versions you distribute, including Kumo and MPC-HC. Review the licenses of each dependency before shipping. The optional SakuraLLM weights are restricted to non-commercial use.
 
-See the [bilingual README](README.md) for end-user instructions. The [2.3.8 test log](Kumo-2.3.8-Tests.txt) records the pre-publication build, including Linux and Mono checks. It does not establish real Windows playback or NVIDIA performance.
+See the [bilingual README](README.md) for end-user instructions. The [2.4.0 test log](Kumo-2.4.0-Tests.txt) records the pre-publication build, including Linux and Mono checks. It does not establish real Windows playback or NVIDIA performance.
 
 ## Building on Windows
 
@@ -15,11 +15,11 @@ Use native x64 Python 3.12, NSIS 3.11 Unicode, and a Developer Command Prompt wi
 3. Extract llama-server.exe, its DLLs and licenses from [llama.cpp b13335](https://github.com/ggml-org/llama.cpp/releases/download/b13335/llama-b13335-bin-win-cpu-x64.zip) to pkg/llama.
 4. Download [Microsoft VC++ x64](https://aka.ms/vs/17/release/vc_redist.x64.exe) to build/vc_redist.x64.exe. This stable URL can change. Verify the publisher's signature and the hash before packaging.
 5. Check that pkg/engine/mpc-hc64.exe, pkg/py/pythonw.exe, pkg/llama/llama-server.exe and build/vc_redist.x64.exe exist. Use a clean checkout. NSIS packages all files under pkg, including untracked files. Keep private media, playback history, credentials, and model weights outside that directory.
-6. Run the following from the source root in the Developer Command Prompt. The output is Kumo-2.3.8-Setup-x64.exe.
+6. Run the following from the source root in the Developer Command Prompt. The output is Kumo-2.4.0-Setup-x64.exe.
 
 ~~~bat
 python -m pip install --target pkg/py/Lib/site-packages --no-compile --only-binary :all: --no-deps -r requirements.txt
-csc /target:winexe /platform:x64 /codepage:65001 /optimize+ /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Web.Extensions.dll /out:pkg\Kumo.exe /win32icon:Kumo.ico Ui.cs StatusText.cs PlayerLocale.cs Timeline.cs Host.cs Caption.cs Worker.cs Panel.cs Storage.cs updates\Release.cs updates\UpdateKey.cs updates\UpdateUI.cs
+python build/compile_win.py
 copy /Y COPYING.txt pkg\COPYING.txt
 xcopy /E /I /Y licenses pkg\licenses
 python manifest.py
@@ -52,9 +52,19 @@ For independent distribution from a fork, configure your own HTTPS endpoint in u
 
 Only for a separately branded fork, set KUMO_SIGNING_KEY to an absolute private key path outside the checkout. In the fork, move the original public pin out of the way, then run `python updates/sign.py init` to create your own key pair or derive the public pin from an existing private key. Securely back up the private key, restrict access to it and commit only the public pin. The script refuses keys inside the checkout. Python signing needs cryptography. Never distribute the private key. To release a subsequent compatible build, keep the same pin and endpoint, increment all version labels including Host.cs assembly version and update notes.txt. Compile first, then run python updates/sign.py VERSION build/latest.json with the four-part assembly version. Package the bootstrapper from Ui.cs and updates/*.cs with build/latest.json embedded as resource release. See build/patch.sh for an example. Test against the original files of supported previous releases. Publish the tested feed together with a matching upgrade executable and release notes. The bootstrap executable has no Authenticode signature.
 
-For the 2.3.8 Linux cross-build, place the reference DLLs listed in build/ref.sh from the Microsoft.NETFramework.ReferenceAssemblies.net48 NuGet package (1.0.3, build/.NETFramework/v4.8/) in build/ref48/. The IPC endpoint uses a Windows message-only STATIC window. The host starts MPC-HC before creating the subtitle interface. The local startup.log records the failure stage, HRESULT, native error when available, and stack trace.
+For the 2.4.0 Linux cross-build, place the reference DLLs listed in build/ref.sh from the Microsoft.NETFramework.ReferenceAssemblies.net48 NuGet package (1.0.3, build/.NETFramework/v4.8/) in build/ref48/. The IPC endpoint uses a Windows message-only STATIC window. The host starts MPC-HC before creating the subtitle interface. The local startup.log records the failure stage, HRESULT, native error when available, and stack trace.
 
 On Windows the optional NVIDIA runtime is installed separately, using SHA-256 values from the CUDA 12.8.1 and cuDNN 9.10.2 redistribution manifests. Auto and gpu-both prefer CUDA recognition and try the CUDA translator when both runtimes are installed. Translation can use a partial layer offload to share an 8 GiB GPU. The gpu-mt setting keeps Whisper on the CPU. The gpu-asr setting runs Whisper on CUDA and translation on the CPU, even if the CUDA translation package is present. Missing GPU components fall back to the CPU. The CPU-only mode remains available. The same audio cache works with either device.
+
+## Japanese speech and text in 2.4.0
+
+The app embeds all 29 entries in `build/resources.txt` at compile time. The Windows wrapper and `build/player.sh` share this list. A clean launch verifies and materializes the resources in a content-addressed folder under `%LOCALAPPDATA%\KumoData\runtime`. The embedded Python interpreter, MPC-HC and llama.cpp remain in the program directory. New scripts and notices are included in the signed Kumo.exe so older update clients can keep their original nine-file allowlist. A new release cannot depend on additional Python wheels unless it also supplies a compatible runtime update.
+
+The stored speech/translation choice is preserved. Only explicit `cross|duo` and `haas|duo` variants opt in to additional acoustic models. The helper checks the full hashes in `pkg/lab_models.py` before using these files. Complete matching weights in a sibling KumoSubtitleLab installation may be used in place. Partial imports and repairs are performed inside KumoData. Settings and subtitle folders are separate.
+
+For the Japanese text path, the source is either a recognized Japanese SRT next to the media or a supported Japanese text stream. Image subtitles, OCR and speaker identification are outside the scope of this feature. Text and audio have distinct cache keys. Matching text can be reused when changing acoustic profile. A matching earlier completed export is preferred over regenerating it. Timed transcript edits use content checks and unambiguous time matches. Only final results are written to SRT. Temporary source lines can be retried on reload.
+
+Run `bash build/compile.sh build` before `bash build/check222.sh`. Run `bash make.sh` for the complete installer, then `python build/verify240.py` to extract the payload in a temporary directory and compare its SHA-256 hashes to the staging files. Python 3.12 and 7-Zip are required. The `SEVENZIP` environment variable can select a local 7-Zip binary. In a clean, committed Git checkout, `python source.py` packages tracked sources and checks the inventory. Running tests does not require a signing key.
 
 ## Japanese dialogue in 2.3.8
 
@@ -113,9 +123,9 @@ The host uses reviewed_ranges for quality playback and ranges for immediate play
 
 ### Upgrade tests
 
-From the repository root, run `bash build/sign238.sh` to build the companion, run the regression suites, sign the update and test the bootstrapper. This requires the local toolchain, Python test environment, matching external signing key, original 2.1 files under `build/before22/` and archived signed feeds `build/latest2213.json`, `build/latest230.json`, `build/latest231.json`, `build/latest232.json`, `build/latest233.json`, `build/latest234.json`, `build/latest235.json`, `build/latest236.json` and `build/latest237.json`. These fixtures and secrets are excluded from the source archive. The test creates disposable installations for 2.1, 2.2.13, 2.3.0, 2.3.1, 2.3.2, 2.3.3, 2.3.4, 2.3.5, 2.3.6 and 2.3.7. It compares all nine updated files with pkg, checks rejection of tampered or older updates and retries after a blocked destination. To retest the signed release, run the compiled `build/UpdateTests238.exe` under the same Mono environment.
+From the repository root, run `bash build/sign240.sh` to build the companion, run the regression suites, sign the update and test the bootstrapper. This requires the local toolchain, Python test environment, matching external signing key, original 2.1 files under `build/before22/` and archived signed feeds `build/latest2213.json`, `build/latest230.json`, `build/latest231.json`, `build/latest232.json`, `build/latest233.json`, `build/latest234.json`, `build/latest235.json`, `build/latest236.json`, `build/latest237.json` and `build/latest238.json`. These fixtures and secrets are excluded from the source archive. The test creates disposable installations for 2.1, 2.2.13, 2.3.0, 2.3.1, 2.3.2, 2.3.3, 2.3.4, 2.3.5, 2.3.6, 2.3.7 and 2.3.8. It compares all nine updated files with pkg, checks rejection of tampered or older updates and retries after a blocked destination. To retest the signed release, run the compiled `build/UpdateTests240.exe` under the same Mono environment.
 
-The optional `bash build/wine238.sh` test requires WROOT to point to a disposable Wine test environment, with Kumo and its runtime already installed. It replaces the test installation and resets test preferences. It requires Wine, Wine Mono, Xvfb, the signed 2.3.0, 2.3.1, 2.3.2, 2.3.3, 2.3.4, 2.3.5, 2.3.6, 2.3.7 and 2.3.8 upgrades, the 2.1 and 2.2.13 fixtures and the test video. Keep this prefix separate from personal files. The test uses local update files and cached test subtitles.
+The optional `bash build/wine240.sh` requires WROOT to point to an isolated Wine test environment with Wine Mono, Xvfb and the runtime installed in a disposable test240 prefix. The script replaces the test installation and resets test preferences. Place an empty `kumo-test-240.txt` marker in the disposable profile's Local AppData folder. Use the archived 2.1 and 2.2.13 program files, signed 2.3.0 through 2.3.8 manual upgraders, the new signed update and a synthetic 45-second clock.avi. See the fixture list in the wrapper. The GUI tests inspect update confirmations, failure and retry with two player windows, focus and fullscreen, settings, language switches and storage. They do not establish hardware performance or translation accuracy.
 
 ## Background playback in 2.2.13
 

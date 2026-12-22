@@ -2,7 +2,7 @@ using System;
 using System.Reflection;
 using System.Windows.Forms;
 [assembly:AssemblyTitle("Kumo 升级程序")]
-[assembly:AssemblyVersion("2.3.8.0")]
+[assembly:AssemblyVersion("2.4.0.0")]
 class Upgrade {
     [STAThread] static void Main(){
         Application.EnableVisualStyles();

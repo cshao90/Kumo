@@ -32,6 +32,10 @@ Thumbs.db
 *.nupkg
 /build/*
 !/build/*.sh
+!/build/resources.txt
+!/build/gui240.py
+!/build/verify240.py
+!/build/compile_win.py
 !/build/bootstrap.py
 !/build/gui237.py
 !/build/wine-env

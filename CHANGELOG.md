@@ -1,3 +1,21 @@
+# Kumo 2.4.0 · 日语复听与听写核对
+
+- 保留原来的模型选择。新增「多模型复听」和「自适应复听 + Haas」，用于复查轻声、短回答、重叠对白和可能的漏句。
+- 选择日语后，可在「听写核对」里对照日文和译文，双击回听。复听标记用于定位问题，不会直接生成对白。
+- 任一「日语增强」均可优先使用同名日文 SRT 或内封日文文字轨。可只下载或导入翻译器。切换复听档位可复用相同日文稿的结果。
+- 日译中结合问答核对省略主语、否定和动作。遇到听写分歧时缩小上下文范围。「流畅优先」可先显示临时字幕，SRT 只写正式结果。
+- 减少重复检查翻译模型。下载中途遇到不完整的文件时，重试次数有限。手改 SRT 中起止时间相同的行，无法确定原句时会留空。
+- 默认安装的 2.2 至 2.3.8 可用「检查更新」。旧版完成提示可能显示 2.4。设置、模型和导出的 SRT 保留。两种复听模式都需手动选择。
+
+## Japanese listening and transcript review
+
+- Cross-check and Adaptive + Haas are optional Japanese Enhanced profiles for quiet speech, short replies and possible overlaps. Existing model selections stay in place.
+- With Japanese as the source, use Check audio to compare lines and double-click to replay them. Gap flags are only review hints.
+- Translate matching Japanese SRT or embedded text with its own timing. Import or download only the translator. Switching speech profiles reuses the same text source.
+- Chinese review considers adjacent questions, replies and negatives and narrows context when recognizers disagree. Only final lines are exported.
+- Verified translator fingerprints can be reused. Incomplete downloads have bounded retries. Ambiguous simultaneous lines in edited subtitles stay unmatched.
+- Default installations of 2.2 through 2.3.8 can use Check for updates. The old updater may show 2.4. Settings, models and exported SRT files are retained.
+
 # Kumo 2.3.8 · 日语对白与中文字幕
 
 - 新增“日语增强”，适合真人影片的日语对白。复用 Turbo，另下载约 240 MB 的 SenseVoiceSmall，在 CPU 上复核漏句。原来的模型选择不变。

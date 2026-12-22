@@ -9,3 +9,6 @@ pkg/** -text
 updates/UpdateKey.cs text eol=lf
 Kumo-*-Tests.txt -text
 *.png binary
+
+# Preserve the Windows guide and its signed bytes.
+/pkg/*.txt whitespace=cr-at-eol

@@ -17,6 +17,22 @@ def atomic(path,text):
 def write_state(path,msg,**fields):
     atomic(path,json.dumps(dict(message=msg,**fields),ensure_ascii=False,separators=(',',':')))
 
+def export_metadata(folder,dest):
+    """Match a sidecar to the actual SRT. Older exports lack a digest
+    and may restore counts, but cannot disambiguate simultaneous lines."""
+    import hashlib
+    try:
+        path=folder/'review.meta'
+        if path.stat().st_size>4*1024*1024:return {}
+        meta=json.loads(path.read_text('utf-8'))
+        info=dest.stat()
+        if not isinstance(meta,dict) or meta.get('stamp')!=info.st_mtime_ns:return {}
+        if 'srt_hash' in meta:
+            if not 0<info.st_size<=12*1024*1024:return {}
+            if meta['srt_hash']!=hashlib.sha256(dest.read_bytes()).hexdigest():return {}
+        return meta
+    except (OSError,ValueError,TypeError,OverflowError,RecursionError):return {}
+
 def timestamp(seconds):
     ms=max(0,round(seconds*1000))
     h,ms=divmod(ms,3600000)

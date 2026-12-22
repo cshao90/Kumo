@@ -218,6 +218,7 @@ def fetch(path,url,digest,size,report,opener=urllib.request.urlopen,sleep=time.s
     partial=path.with_name(path.name+'.part')
     failed=0
     resets=0
+    high_water=0
     while True:
         start=partial.stat().st_size if partial.exists() else 0
         if start and (start==size or not size) and verified(partial,digest):
@@ -240,7 +241,14 @@ def fetch(path,url,digest,size,report,opener=urllib.request.urlopen,sleep=time.s
                             expected and expected!=last-first+1):
                         raise OSError('服务器返回的文件分段不匹配')
                     expected=last-first+1
-                elif r.status==200:start=0
+                elif r.status==200:
+                    # A server ignoring Range must send the whole file. An
+                    # HTML error page or a truncated response cannot be the
+                    # next chunk. Preserve a valid partial when length is known.
+                    if size and expected and expected!=size:
+                        raise OSError('服务器返回的文件长度不匹配')
+                    start=0
+                    if size:expected=size
                 else:raise OSError(f'下载失败 HTTP {r.status}')
                 pos=start
                 with partial.open('ab' if start else 'wb') as dst:
@@ -252,7 +260,11 @@ def fetch(path,url,digest,size,report,opener=urllib.request.urlopen,sleep=time.s
                         report(pos,size or expected,'')
                 if pos==start or (expected and pos-start<expected):raise OSError('连接提前中断')
             if size and pos<size:
-                failed=0
+                # Do not reset retries after a 416 restart unless we got
+                # farther than the same failed range on the previous attempt.
+                if pos>high_water:
+                    high_water=pos
+                    failed=0
                 continue
             report(pos,size,'校验文件')
             if verified(partial,digest):
@@ -326,19 +338,27 @@ def model_index(marker):
     except (OSError,ValueError):return {}
     return data if isinstance(data,dict) else {}
 
-def install(base,mode,state,local=None):
+def text_stamp(base):
+    return base/'models'/'text.verified'
+
+def install(base,mode,state,local=None,*,translation_only=False):
+    if translation_only and mode not in ('duo','duo+sakura'):
+        raise ValueError('不支持的模型组合')
     original=mode.endswith('+original')
     if original:
         mode=mode.removesuffix('+original')
         if mode not in ASR:raise ValueError('不支持的识别模型')
-    speech,_=selection(mode)
+    speech,translator=selection(mode)
     folder=base/'models'
     folder.mkdir(parents=True,exist_ok=True)
     # The Windows host checks this marker for the speech model and checks
     # the selected translator separately. Keep the other GGUF's fingerprint.
-    marker=folder/(speech+'.ready')
+    marker=text_stamp(base) if translation_only else folder/(speech+'.ready')
+    if translation_only:
+        # A translator installation never creates a speech readiness file.
+        marker.parent.mkdir(parents=True,exist_ok=True)
     manifest=model_index(marker)
-    for name,url,digest in files(mode):
+    for name,url,digest in ([translation_file(translator)] if translation_only else files(mode)):
         if original and name==MT_FILE:continue
         target=folder/name
         title={MT_FILE:'Hy-MT3-7B',SAKURA_FILE:'Sakura-7B'}.get(name,
@@ -370,7 +390,7 @@ def install(base,mode,state,local=None):
             fetch(target,HOST+url,digest,SIZES.get(name,0),report)
         stat=target.stat()
         manifest[name]=[stat.st_size,stat.st_mtime_ns,digest]
-    if speech=='duo':
+    if speech=='duo' and not translation_only:
         # Both selections use the same verified Turbo files. Do not replace
         # cached translation fingerprints with SenseVoice entries.
         plain=folder/'turbo.ready'
@@ -389,6 +409,10 @@ def check(folder,mode,speech_only=False,mt='hy',*,translation_only=False):
     speech,mt=selection(mode,mt)
     marker=folder/(speech+'.ready')
     data=model_index(marker)
+    # Translator-only repair can be more recent than the original speech
+    # marker. A matching fingerprint from either path avoids repeatedly
+    # reading several GB. Neither path creates a speech marker here.
+    cached=model_index(text_stamp(folder.parent)) if translation_only and speech=='duo' else {}
     actual=data.copy()
     required=[translation_file(mt)] if translation_only else files(speech,mt)
     for name,_,digest in required:
@@ -396,10 +420,32 @@ def check(folder,mode,speech_only=False,mt='hy',*,translation_only=False):
         target=folder/name
         stat=target.stat()
         actual[name]=[stat.st_size,stat.st_mtime_ns,digest]
-        if data.get(name)!=actual[name] and not verified(target,digest):
+        if actual[name] in (data.get(name),cached.get(name)):continue
+        # A translator installed for another speech profile is shared.
+        # Only use the record for this exact file, size, mtime and digest.
+        previous=translation_only and speech=='duo' and any(
+            model_index(folder/(profile+'.ready')).get(name)==actual[name]
+            for profile in ('turbo','asr','anime'))
+        if not previous and not verified(target,digest):
             raise ValueError('模型损坏，请选择“检查并修复模型”')
+        if translation_only and speech=='duo':
+            cached[name]=actual[name]
+            try:atomic(text_stamp(folder.parent),json.dumps(cached))
+            except OSError:pass  # A read-only installation can still play.
     if not speech_only and not translation_only and actual!=data:
         atomic(marker,json.dumps(actual))
+
+def install_selected(base,mode,status,local=None):
+    if mode.endswith('+text'):
+        if os.environ.get('KUMO_JP_TEXT')!='1':raise ValueError('未开启日文字幕优先')
+        return install(base,mode.removesuffix('+text'),status,local,translation_only=True)
+    if mode not in ('duo+original','turbo+original','asr+original','anime+original'):
+        selection(mode)  # reject malformed choices before any optional download
+    choice=os.environ.get('KUMO_JP_PASS','standard')
+    if mode.split('+',1)[0]=='duo' and choice in ('cross','haas'):
+        import lab_models
+        lab_models.install(base,status,local,choice=='haas')
+    return install(base,mode,status,local)
 
 if __name__=='__main__':
     base,mode,status,*local=sys.argv[1:]
@@ -407,7 +453,9 @@ if __name__=='__main__':
     try:
         if mode=='gpu':install_gpu(Path(base),status)
         elif mode=='gpu-translation':install_translation_cuda(Path(base),status)
-        else:install(Path(base),mode,status,Path(local[0]) if local else None)
+        else:
+            directory=Path(local[0]) if local else None
+            install_selected(Path(base),mode,status,directory)
     except Exception as e:
         atomic(status.with_suffix('.log'),traceback.format_exc())
         label='GPU 组件准备失败' if mode.startswith('gpu') else '模型准备失败'

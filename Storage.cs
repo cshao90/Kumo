@@ -18,7 +18,10 @@ static class SubtitleStorage {
             if(!Key.IsMatch(Path.GetFileName(path))||Link(path))continue;
             if(cutoff.HasValue&&Directory.GetLastWriteTimeUtc(path)>=cutoff.Value)continue;
             foreach(string file in Directory.EnumerateFiles(path)){
-                if(!Chunk.IsMatch(Path.GetFileName(file))||Link(file))continue;
+                bool recognized=Chunk.IsMatch(Path.GetFileName(file));
+                // An optional timeline sidecar lives with this subtitle cache.
+                recognized|=Path.GetFileName(file)=="review.meta"&&!Path.GetFileName(path).StartsWith("speech-");
+                if(!recognized||Link(file))continue;
                 var info=new FileInfo(file);
                 if(!info.Exists)continue;
                 long len=info.Length;
@@ -33,7 +36,9 @@ static class SubtitleStorage {
         return sum;
     }
     static bool Alone(){
-        var all=Process.GetProcessesByName("Kumo");
+        string name;
+        using(var self=Process.GetCurrentProcess())name=self.ProcessName;
+        var all=Process.GetProcessesByName(name);
         foreach(var p in all)p.Dispose();
         return all.Length<=1;
     }

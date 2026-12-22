@@ -35,9 +35,30 @@ sealed class Caption:Form {
     bool refreshSurface;
     string line="";
     int size;
+    readonly PixelSurface pixels=new PixelSurface();
+    bool fallback;
+    [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr h);
+    protected override void OnActivated(EventArgs e){
+        base.OnActivated(e);
+        // A closed modal panel can leave its transparent sibling with focus
+        // on some window managers. Only relinquish our own focus. Never try
+        // to reactivate the player after a switch to an unrelated window.
+        if(!IsDisposed&&IsHandleCreated)BeginInvoke(new Action(delegate{
+            if(IsDisposed||!IsHandleCreated||GetForegroundWindow()!=Handle)return;
+            IntPtr owner=GetWindow(Handle,OwnerWindow);
+            if(owner!=IntPtr.Zero&&owner==lastView&&IsWindowVisible(owner)&&!IsIconic(owner))
+                SetForegroundWindow(owner);
+        }));
+    }
+    protected override void Dispose(bool disposing){
+        if(disposing)pixels.Dispose();
+        base.Dispose(disposing);
+    }
+    protected override void OnPaintBackground(PaintEventArgs e){
+        if(fallback)base.OnPaintBackground(e);
+    }
     public Caption() {
         AutoScaleMode=AutoScaleMode.None;StartPosition=FormStartPosition.Manual;
-        BackColor=TransparencyKey=Color.FromArgb(1,2,3);
         FormBorderStyle=FormBorderStyle.None;
         ShowInTaskbar=false;DoubleBuffered=true;Text=Ui.T("Kumo AI 字幕","Kumo AI subtitles");
     }
@@ -148,10 +169,13 @@ sealed class Caption:Form {
         if(force||unchecked(now-nextCheck)>=0){
             nextCheck=unchecked(now+320);
             if(AlignLayer(view,now,force))refreshSurface=true;
-            uint key,flags;byte alpha;
-            if(!GetLayeredWindowAttributes(Handle,out key,out alpha,out flags)||
-               ((flags&1)==0||key!=ColorKey||((flags&2)!=0&&alpha!=255))){
-                if(SetLayeredWindowAttributes(Handle,ColorKey,255,1))refreshSurface=true;
+            if(fallback)
+            {
+                uint key,flags;byte alpha;
+                if(!GetLayeredWindowAttributes(Handle,out key,out alpha,out flags)||
+                   ((flags&1)==0||key!=ColorKey||((flags&2)!=0&&alpha!=255))){
+                    if(SetLayeredWindowAttributes(Handle,ColorKey,255,1))refreshSurface=true;
+                }
             }
         }
         // Repaint even a paused, unchanged cue after focus/composition
@@ -162,13 +186,30 @@ sealed class Caption:Form {
         if(force||changed||refreshSurface||stalled){
             nextRedraw=unchecked(now+1200);
             refreshSurface=false;
+            if(!fallback){
+                try{
+                    if(pixels.Present(Handle,box,changed||moved||reveal,DrawCue))return;
+                    throw new System.ComponentModel.Win32Exception();
+                }catch(Exception e){
+                    // Keep the original paint path for older display drivers.
+                    Startup.Record("Caption surface",e);
+                    fallback=true;
+                    pixels.Dispose();
+                    BackColor=TransparencyKey=Color.FromArgb(1,2,3);
+                    SetLayeredWindowAttributes(Handle,ColorKey,255,1);
+                }
+            }
             Invalidate();
             Update();
         }
     }
     protected override void OnPaint(PaintEventArgs e){
+        if(!fallback)return;
+        DrawCue(e.Graphics);
+    }
+    void DrawCue(Graphics graphics){
         if(line.Length==0)return;
-        e.Graphics.SmoothingMode=SmoothingMode.AntiAlias;
+        graphics.SmoothingMode=SmoothingMode.AntiAlias;
         using(var font=new Font("Microsoft YaHei UI",size,FontStyle.Bold,GraphicsUnit.Pixel))
         using(var format=new StringFormat())
         using(var path=new GraphicsPath())
@@ -177,10 +218,77 @@ sealed class Caption:Form {
             format.LineAlignment=StringAlignment.Far;
             var area=new RectangleF(7,5,ClientSize.Width-14,ClientSize.Height-10);
             int px=size;
-            while(px>12&&e.Graphics.MeasureString(line,font,(int)(area.Width*size/px)).Height*px/size>area.Height)px--;
+            while(px>12&&graphics.MeasureString(line,font,(int)(area.Width*size/px)).Height*px/size>area.Height)px--;
             path.AddString(line,font.FontFamily,(int)FontStyle.Bold,px,area,format);
             stroke.LineJoin=LineJoin.Round;
-            e.Graphics.DrawPath(stroke,path);e.Graphics.FillPath(Brushes.White,path);
+            graphics.DrawPath(stroke,path);graphics.FillPath(Brushes.White,path);
         }
+    }
+}
+
+// A premultiplied per-pixel overlay. Each update replaces the complete
+// bitmap, including the empty frame between cues. There is no intermediate
+// black frame or chroma key. Keep a single reusable top-down DIB per window.
+sealed class PixelSurface:IDisposable {
+    [StructLayout(LayoutKind.Sequential)] struct Header {
+        public uint bytes;
+        public int width,height;
+        public ushort planes,bits;
+        public uint compression,imageSize;
+        public int xppm,yppm;
+        public uint colors,important;
+    }
+    [StructLayout(LayoutKind.Sequential,Pack=1)] struct Blend {
+        public byte op,flags,opacity,alpha;
+    }
+    [DllImport("gdi32.dll")] static extern IntPtr CreateCompatibleDC(IntPtr dc);
+    [DllImport("gdi32.dll")] static extern IntPtr CreateDIBSection(IntPtr dc,ref Header info,uint format,out IntPtr data,IntPtr map,uint offset);
+    [DllImport("gdi32.dll")] static extern IntPtr SelectObject(IntPtr dc,IntPtr item);
+    [DllImport("gdi32.dll")] static extern bool DeleteObject(IntPtr h);
+    [DllImport("gdi32.dll")] static extern bool DeleteDC(IntPtr h);
+    [DllImport("user32.dll",SetLastError=true)] static extern bool UpdateLayeredWindow(IntPtr hwnd,
+        IntPtr destDC,ref Point position,ref Size size,IntPtr sourceDC,ref Point origin,uint key,ref Blend blend,uint flags);
+    IntPtr dc,dib,bits,old;
+    Size current;
+    bool valid;
+    void Prepare(Size size){
+        if(dc!=IntPtr.Zero&&current==size)return;
+        Dispose();
+        int bytes=checked(4*size.Width*size.Height);
+        if(size.Width<1||size.Height<1||bytes>64*1024*1024)throw new ArgumentOutOfRangeException("size");
+        var info=new Header{bytes=(uint)Marshal.SizeOf(typeof(Header)),width=size.Width,height=-size.Height,
+            planes=1,bits=32,imageSize=(uint)bytes};
+        dc=CreateCompatibleDC(IntPtr.Zero);
+        if(dc==IntPtr.Zero)throw new System.ComponentModel.Win32Exception();
+        dib=CreateDIBSection(dc,ref info,0,out bits,IntPtr.Zero,0);
+        if(dib==IntPtr.Zero||bits==IntPtr.Zero)throw new System.ComponentModel.Win32Exception();
+        old=SelectObject(dc,dib);
+        if(old==IntPtr.Zero||old==new IntPtr(-1))throw new System.ComponentModel.Win32Exception();
+        current=size;
+    }
+    public bool Present(IntPtr h,Rectangle rect,bool changed,Action<Graphics> draw){
+        Prepare(rect.Size);
+        if(!valid||changed){
+            valid=false;
+            using(var buffer=new Bitmap(current.Width,current.Height,4*current.Width,
+                    System.Drawing.Imaging.PixelFormat.Format32bppPArgb,bits))
+            using(var g=Graphics.FromImage(buffer)){
+                g.Clear(Color.Transparent);
+                draw(g);
+            }
+            valid=true;
+        }
+        var blend=new Blend{opacity=255,alpha=1};
+        var origin=Point.Empty;
+        var top=rect.Location;
+        return UpdateLayeredWindow(h,IntPtr.Zero,ref top,ref current,dc,ref origin,0,ref blend,2);
+    }
+    public void Dispose(){
+        if(dc!=IntPtr.Zero&&old!=IntPtr.Zero&&old!=new IntPtr(-1))SelectObject(dc,old);
+        if(dib!=IntPtr.Zero)DeleteObject(dib);
+        if(dc!=IntPtr.Zero)DeleteDC(dc);
+        dc=dib=bits=old=IntPtr.Zero;
+        current=Size.Empty;
+        valid=false;
     }
 }

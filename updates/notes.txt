@@ -1,13 +1,13 @@
-• 新增“日语增强”，适合真人影片的日语对白。复用 Turbo，另下载约 240 MB 的 SenseVoiceSmall，在 CPU 上复核漏句。原来的模型选择不变。
-• Anime Whisper 会补听轻声回应，核对两人接话时重复的外来词。日语识别也会用原声复查疑似片尾致谢。
-• SakuraLLM 的自然意译会连读被停顿拆开的前后句，核对否定语气和动作，减少把邻句意思搬过来的情况。
-• 多句疑似错位或编号互换时，SakuraLLM 会缩小范围重译，并保留风格和术语。失控重复会提前中止。
-• 日语预读会按实际停顿划分上下文。SakuraLLM 回填字幕时会重新核对前后文，复查部分问句的人称。
-• 已有模型、设置和导出的 SRT 会保留，受影响的字幕将重新生成。
+Kumo 2.4.0
+• “日语增强”新增“多模型复听”和“自适应复听 + Haas”，核对轻声、漏句和两人接话。已有基础日语增强时，分别约需另下载 166 MB 和 855 MB。
+• 勾选“优先使用现成日文字幕”后，可以按同名日文 SRT 或内封日文文字的时间翻译。没有日文稿时，需已安装听写模型才能改听音轨。
+• 点“听写核对”可对照日文和译文，双击回听。疑似漏听只作提示，不会凭标记补写对白。
+• 日译中会结合前后问答审校人称和否定。播放或跳转后可先看临时字幕，导出只用正式结果。
+• 保留已有设置、模型和导出的 SRT。新模式需手动选择，首次处理可能较慢。安装前请关闭 Kumo Lab 和其他 Kumo 窗口。
 [English]
-• For live-action Japanese dialogue, try Japanese Enhanced. It reuses Turbo and adds a 240 MB SenseVoiceSmall download for CPU cross-checks. Your current models stay selected.
-• Anime Whisper checks soft replies and repeated loanwords across turns. Japanese recognition rechecks suspicious closing credits against the original audio.
-• SakuraLLM in Natural mode reads unfinished clauses together and checks for missing negatives and actions copied from adjacent lines.
-• When several lines shift or two labels exchange numbers, SakuraLLM retries smaller groups with your style and glossary. Runaway repetitions stop early.
-• Japanese read-ahead respects pauses. SakuraLLM rechecks context after a seek and can revisit ambiguous pronouns when the next line is ready.
-• Models, settings and exported SRTs are preserved. Affected subtitles regenerate when reopened.
+Kumo 2.4.0
+• Japanese Enhanced adds Cross-check and Adaptive + Haas for quiet speech and quick replies. Extra downloads over the base profile are about 166 MB and 855 MB respectively.
+• Prefer Japanese text tracks to translate a matching SRT or embedded Japanese text with its timing. Audio fallback requires installed speech models.
+• Use Check audio to compare a transcript with its translation. Double-click to replay. A possible speech gap is flagged without inventing a line.
+• Japanese-to-Chinese review checks pronouns and negation across turns. Preview subtitles can appear after a seek. Only final lines are exported.
+• Existing settings, models and exported SRTs are kept. New profiles are optional and may take longer. Close Kumo Lab and other Kumo windows before installing.
